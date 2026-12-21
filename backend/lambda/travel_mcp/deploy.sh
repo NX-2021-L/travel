@@ -148,6 +148,19 @@ aws lambda wait function-updated-v2 \
     --function-name "${FUNCTION_NAME}" \
     --region "${REGION}"
 
+# --- Log retention (FLY-TSK-099, cost rule 5) ---
+# This script (not a stack) owns io's function, so it owns the retention of the function's log group too. The group is
+# the one Lambda makes by default. put-retention-policy sets a period and is a no-op when the same period is already
+# set (io's group already holds 90 days, so this changes nothing there). A different value would expire older events
+# the first time it applies: change LOG_RETENTION_DAYS only with io's approval. A failure here never stops a deploy
+# (the live setting stays as it is); it is printed so it can be seen.
+LOG_GROUP="/aws/lambda/${FUNCTION_NAME}"
+LOG_RETENTION_DAYS="${LOG_RETENTION_DAYS:-90}"
+log "Ensuring ${LOG_RETENTION_DAYS}-day log retention on ${LOG_GROUP}..."
+aws logs create-log-group --log-group-name "${LOG_GROUP}" --region "${REGION}" >/dev/null 2>&1 || true
+aws logs put-retention-policy --log-group-name "${LOG_GROUP}" --retention-in-days "${LOG_RETENTION_DAYS}" \
+    --region "${REGION}" || log "WARN: could not set log retention on ${LOG_GROUP} (deploy continues; the live setting is unchanged)"
+
 # --- Function URL ---
 # N6F (F-10): only a public edge has an address. DOOR_MODE unset or unknown reads as public, the strictest case,
 # so io's deployment (DOOR_MODE=public in its settings) behaves exactly as before; an internal deployment gets

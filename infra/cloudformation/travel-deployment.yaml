@@ -80,6 +80,14 @@ Parameters:
     Type: String
     Default: ""
 
+  LogRetentionDays:
+    Type: Number
+    Default: 90
+    AllowedValues: [1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653]
+    Description: >-
+      Days the function's logs are kept (FLY-TSK-099, cost rule 5). 90 is the period io's live function log group
+      already carries, so the same number here keeps nothing longer than io's own deployment does.
+
   FinanceReadFunction:
     Type: String
     Default: ""
@@ -213,11 +221,30 @@ Resources:
                     - !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${FinanceReadFunction}"
           - !Ref AWS::NoValue
 
+  # FLY-TSK-099 (cost rule 5): a log group with a retention period, so the function's logs expire.
+  # Lambda makes "/aws/lambda/<FunctionName>" itself on first invoke, so a deployment that has already run owns a group
+  # of that name, and a stack that declared the same name would fail with "already exists" (or need an import). This
+  # group therefore takes a name no function ever gets by default, and McpFunction is pointed at it by LoggingConfig.
+  # The stack makes it new and empty: nothing existing is touched, replaced or expired on the first apply. The old
+  # default group stops receiving logs; it is not deleted here (removing it, or giving it a retention period, is an
+  # approval of io's: it would expire the logs it holds). Retain on both policies: a stack delete or a rename of this
+  # group never destroys the logs inside it.
+  FunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${FunctionName}-logs"
+      RetentionInDays: !Ref LogRetentionDays
+
   McpFunction:
     Type: AWS::Lambda::Function
     Properties:
       FunctionName: !Ref FunctionName
       Role: !GetAtt ExecutionRole.Arn
+      LoggingConfig:
+        LogFormat: Text
+        LogGroup: !Ref FunctionLogGroup
       Runtime: python3.12
       Handler: lambda_function.lambda_handler
       Architectures: [x86_64]
