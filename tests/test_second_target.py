@@ -78,7 +78,7 @@ def test_stack_parameters_name_no_invoker_and_each_role_exactly():
 
 # ---- the workflow: one run, io's first, hers after, each under its own role ----
 def test_hers_runs_after_io_and_only_when_io_passed():
-    assert WF["jobs"]["nana"]["needs"] == "release"  # a failed release (io's check) leaves hers untouched
+    assert WF["jobs"]["nana"]["needs"] == ["release", "pause-gate"]  # a failed release (io's check) leaves hers untouched
     assert "needs.release.result == 'success'" in WF["jobs"]["nana"]["if"]  # always() alone would run it after io's failure
 
 
@@ -110,7 +110,7 @@ def test_a_failed_check_on_hers_never_undoes_ios_release():
 def test_io_release_undo_stays_inside_the_release_job_and_runs_only_on_ios_own_failure():
     steps = {s["name"].split(" ")[0]: s for s in WF["jobs"]["release"]["steps"]}
     assert steps["Undo"]["if"] == "steps.verify.outcome == 'failure'"  # io's verify, not hers
-    assert WF["jobs"]["nana"]["needs"] == "release"  # so io's failed check leaves hers unstarted
+    assert "release" in WF["jobs"]["nana"]["needs"]  # so io's failed check leaves hers unstarted
 
 
 def test_hers_alone_can_be_retried_by_dispatch_and_io_is_then_untouched():
@@ -120,6 +120,29 @@ def test_hers_alone_can_be_retried_by_dispatch_and_io_is_then_untouched():
     cond = WF["jobs"]["nana"]["if"]
     assert "needs.release.result == 'success'" in cond and "inputs.action == 'deploy-nana'" in cond
     assert WF["jobs"]["rollback"]["if"] == "github.event_name == 'workflow_dispatch' && inputs.action == 'rollback'"
+
+
+def test_a_pause_skips_hers_after_io_and_never_touches_ios_job():
+    assert TARGET.get("DEPLOYS_PAUSED", "false") in ("true", "false")
+    assert WF["jobs"]["nana"]["if"] == (
+        "always() && ((needs.release.result == 'success' && needs.pause-gate.outputs.paused == 'false') || "
+        "(github.event_name == 'workflow_dispatch' && inputs.action == 'deploy-nana'))")  # her own dispatch ignores the pause
+    assert "needs.pause-gate.outputs.paused == 'false'" in WF["jobs"]["rollback-nana"]["if"]
+    gate = WF["jobs"]["pause-gate"]
+    assert "needs" not in gate and "secrets." not in str(gate) and "vars." not in str(gate)
+    assert "needs" not in WF["jobs"]["release"] and WF["jobs"]["rollback"].get("needs") is None  # io's never wait on hers
+
+
+@pytest.mark.parametrize("value,rc,out", [("true", 0, "paused=true\n"), ("false", 0, "paused=false\n"), (None, 0, "paused=false\n"), ("yes", 1, "")])
+def test_the_pause_step_reads_true_false_or_absent_and_refuses_the_rest(tmp_path, value, rc, out):
+    import os
+    import subprocess
+    step = next(s for s in WF["jobs"]["pause-gate"]["steps"] if s.get("id") == "paused")
+    f = tmp_path / "out"
+    f.write_text("")
+    env = {"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(f), **({"DEPLOYS_PAUSED": value} if value else {})}
+    assert subprocess.run(["bash", "-e", "-c", step["run"]], env=env, capture_output=True).returncode == rc
+    assert f.read_text() == out
 
 
 def test_her_plan_is_shown_before_apply_and_changes_nothing():

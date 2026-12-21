@@ -63,7 +63,7 @@ def test_amendment_a3_io_s_failure_returns_hers_too_and_hers_returns_hers_alone(
     wf = (ROOT / ".github/workflows/lambda-travel-mcp-deploy.yml").read_text()
     release = wf[wf.index("\n  release:"):wf.index("\n  nana:")]
     nana = wf[wf.index("\n  nana:"):wf.index("\n  rollback:")]
-    assert "needs: release" in nana  # io's failure: hers is never started, so hers stays on its previous release
+    assert "needs: [release, pause-gate]" in nana  # io's failure: hers is never started, so hers stays on its previous release
     assert "release_ops.py restore" in release  # io's own undo
     assert "release_ops.py restore" in nana  # hers failing restores hers alone, under her own role
     assert "io's release is NOT undone" in nana
