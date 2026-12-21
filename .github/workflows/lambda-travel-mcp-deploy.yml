@@ -195,11 +195,35 @@ jobs:
           echo "verify failed; function restored to the previous release (see Undo step)"
           exit 1
 
+  pause-gate:
+    # io, 2026-12-21: nana is shut down. DEPLOYS_PAUSED=true in deploy/targets/nana.env skips her job after io's deploy, and the run
+    # stays green. Set it to false to deploy her again. A dispatch with action=deploy-nana runs either way.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      paused: ${{ steps.paused.outputs.paused }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Load her deployment settings
+        run: python3 scripts/load_deployment_settings.py deploy/targets/nana.env
+
+      - name: Read the pause (anything but true or false fails the run)
+        id: paused
+        run: |
+          case "${DEPLOYS_PAUSED:-false}" in
+            true) echo "::notice::nana's deploys are paused (DEPLOYS_PAUSED=true in deploy/targets/nana.env)" ;;
+            false) ;;
+            *) echo "::error::DEPLOYS_PAUSED must be true or false"; exit 1 ;;
+          esac
+          echo "paused=${DEPLOYS_PAUSED:-false}" >> "$GITHUB_OUTPUT"
+
   nana:
     # Her deployment, after io's has been deployed and has passed its checks (needs: release succeeded).
-    needs: release
-    # Runs after a passing release; or alone, on a dispatch with action=deploy-nana (release is then skipped).
-    if: always() && (needs.release.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.action == 'deploy-nana'))
+    needs: [release, pause-gate]
+    # Runs after a passing release unless her deploys are paused; or alone, on a dispatch with action=deploy-nana (release is then skipped).
+    if: always() && ((needs.release.result == 'success' && needs.pause-gate.outputs.paused == 'false') || (github.event_name == 'workflow_dispatch' && inputs.action == 'deploy-nana'))
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -314,8 +338,8 @@ jobs:
   rollback-nana:
     # The same manual way back for her deployment, under her own role (blank version = her previous release).
     timeout-minutes: 20
-    needs: rollback
-    if: github.event_name == 'workflow_dispatch' && inputs.action == 'rollback'
+    needs: [rollback, pause-gate]
+    if: github.event_name == 'workflow_dispatch' && inputs.action == 'rollback' && needs.pause-gate.outputs.paused == 'false'
     runs-on: ubuntu-latest
     env:
       TARGET_ACCOUNT_ID: ${{ vars.NANA_AWS_ACCOUNT_ID }}
