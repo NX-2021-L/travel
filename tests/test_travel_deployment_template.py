@@ -242,3 +242,30 @@ def test_records_table_streams_new_images_and_nothing_else_changes():
     assert p["Properties"]["DeletionProtectionEnabled"] is True
     assert p["Properties"]["PointInTimeRecoverySpecification"] == {"PointInTimeRecoveryEnabled": True}
     assert "dynamodb:GetRecords" not in json.dumps(R["ExecutionRole"]) and "DescribeStream" not in json.dumps(R["ExecutionRole"])  # nothing here reads it
+
+
+# --- FLY-TSK-099: log retention (cost rule 5) ---
+
+def test_function_log_group_has_retention_and_never_destroys_logs():
+    lg = R["FunctionLogGroup"]
+    assert lg["Type"] == "AWS::Logs::LogGroup"
+    assert lg["DeletionPolicy"] == "Retain" and lg["UpdateReplacePolicy"] == "Retain"
+    assert lg["Properties"]["RetentionInDays"] == {"Ref": "LogRetentionDays"}
+    assert T["Parameters"]["LogRetentionDays"]["Default"] == 90
+
+
+def test_log_group_does_not_take_the_default_name_lambda_creates_itself():
+    # A group named /aws/lambda/<FunctionName> already exists wherever the function has run; declaring it would fail
+    # the deploy ("already exists"). The declared name must differ from the default.
+    name = R["FunctionLogGroup"]["Properties"]["LogGroupName"]["Fn::Sub"]
+    assert name.startswith("/aws/lambda/${FunctionName}") and name != "/aws/lambda/${FunctionName}"
+
+
+def test_function_logs_to_the_declared_group_in_text_format():
+    cfg = R["McpFunction"]["Properties"]["LoggingConfig"]
+    assert cfg == {"LogFormat": "Text", "LogGroup": {"Ref": "FunctionLogGroup"}}
+
+
+def test_retention_values_are_ones_cloudwatch_accepts():
+    allowed = {1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653}
+    assert set(T["Parameters"]["LogRetentionDays"]["AllowedValues"]) == allowed
