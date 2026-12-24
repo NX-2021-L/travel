@@ -35,6 +35,8 @@ from records_writes import Refusal
 SET = "travel_records"
 HISTORY = "door_history"  # the attribute of a record that holds its door writes, oldest first
 HISTORY_MAX = 25
+# Attributes only this door writes. No tool answers with one (lambda_function._success): what an agent is told is io's call.
+DOOR_ONLY = frozenset({HISTORY, "depart_time", "arrive_time", "means_text"})
 REFRESHED = [SET, "trips"]
 CAPABILITIES = ["create", "amend", "retire"]
 FLIGHT = "flight"

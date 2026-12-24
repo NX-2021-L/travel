@@ -278,18 +278,18 @@ IMMUTABLE_FIELDS = {
 # Tool result helpers
 # ---------------------------------------------------------------------------
 
-def _without_history(obj):
-    """A record as a tool answers it: never the history of the records door's writes on it (FLY-TSK-102)."""
+def _without_door_only(obj):
+    """A record as a tool answers it: never what only the records door writes on it (FLY-TSK-102)."""
     if isinstance(obj, dict):
-        return {k: _without_history(v) for k, v in obj.items() if k != _records_routes.records_travel.HISTORY}
+        return {k: _without_door_only(v) for k, v in obj.items() if k not in _records_routes.records_travel.DOOR_ONLY}
     if isinstance(obj, list):
-        return [_without_history(i) for i in obj]
+        return [_without_door_only(i) for i in obj]
     return obj
 
 
 def _success(data: Any) -> list:
     return [TextContent(type="text", text=json.dumps(
-        {"success": True, "result": _without_history(_decimal_to_native(data))}, indent=2, default=str
+        {"success": True, "result": _without_door_only(_decimal_to_native(data))}, indent=2, default=str
     ))]
 
 

@@ -199,13 +199,23 @@ def _iso(field, v):
         raise _Refuse("invalid", f"{field} must be an ISO date (YYYY-MM-DD), got {v!r}")
 
 
+# What only the records door's trips rows say of a record (FLY-TSK-102). A stay can be a friend's home, and giving an agent
+# more than it had is io's decision, so a tool's trip leaves these out.
+DOOR_ONLY = {"legs": ("depart_time", "arrive_time", "airline", "flight_number", "via", "means"), "stays": ("name", "city"),
+             "rentals": ("company", "pickup_place", "dropoff_place")}
+
+
+def _for_tools(trip):
+    return {**trip, **{part: [{k: v for k, v in r.items() if k not in out} for r in trip[part]] for part, out in DOOR_ONLY.items()}}
+
+
 async def list_trips(arguments):
     try:
         lo = _iso("date_from", arguments["date_from"]) if arguments.get("date_from") else None
         hi = _iso("date_to", arguments["date_to"]) if arguments.get("date_to") else None
         result, today = await _compute()
         trips = trip_engine.order_trips_for_listing(trip_engine.trips_in_range(result["trips"], lo, hi))
-        return _lf()._success({"trips": trips, "count": len(trips), "today": today.isoformat(),
+        return _lf()._success({"trips": [_for_tools(t) for t in trips], "count": len(trips), "today": today.isoformat(),
                                "excluded": result["excluded"], "unapplied_corrections": result["unapplied_corrections"],
                                "corrections": result["all_corrections"]})
     except _Refuse as exc:
@@ -246,7 +256,7 @@ async def get_trip(arguments):
         if trip is None:
             raise _Refuse("missing", f"No trip has the key {key!r}. A trip key is the id of its first record; "
                                      "trips are computed on read, so a key can change when records or corrections change.")
-        return _lf()._success({**trip, "boundaries": {"first": _boundary(trip, "first"), "last": _boundary(trip, "last")},
+        return _lf()._success({**_for_tools(trip), "boundaries": {"first": _boundary(trip, "first"), "last": _boundary(trip, "last")},
                                "today": today.isoformat()})
     except _Refuse as exc:
         return _fail(exc)

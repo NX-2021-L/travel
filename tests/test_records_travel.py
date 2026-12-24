@@ -93,6 +93,12 @@ def trip_of(rid):
     return next((t for t in trips() if rid in t["record_ids"]), None)
 
 
+def door_trip(rid):
+    status, body = call("GET", "/records/recordsets/trips/rows")
+    assert status == 200, body
+    return next(r["values"] for r in body["rows"] if rid in r["values"]["record_ids"])
+
+
 def made(**patch):
     status, rc = intent("create", patch=patch)
     assert status == 200, rc
@@ -116,21 +122,19 @@ CAR = dict(kind="car_rental", company="Sample Car Hire", pickup_place="Sample Ci
 
 # ------------------------------------------------------------------ criterion 0: the clock times
 def test_a_trip_read_carries_clock_times_when_held_and_null_when_not():
-    leg = trip_of("F-OUT1")["legs"][0]
+    leg = door_trip("F-OUT1")["legs"][0]
     assert leg["depart_time"] is None and leg["arrive_time"] is None
     status, rc = amend(rows()["F-OUT1"], depart_time="07:40", arrive_time="09:55")
     assert status == 200 and rc["rows"][0]["values"]["depart_time"] == "07:40"
-    legs = trip_of("F-OUT1")["legs"]
+    legs = door_trip("F-OUT1")["legs"]
     assert (legs[0]["depart_time"], legs[0]["arrive_time"]) == ("07:40", "09:55")
     assert legs[1]["depart_time"] is None
-    served = next(r for r in call("GET", "/records/recordsets/trips/rows")[1]["rows"] if "F-OUT1" in r["values"]["record_ids"])
-    assert served["values"]["legs"] == legs  # the door's trips and the tools' say the same
 
 
 def test_a_time_inside_the_date_is_never_read_as_a_local_time(world):
     world.Table(lf.TABLE_NAME).update_item(Key={"flight_id": "F-OUT1"}, UpdateExpression="SET date_iso = :d, arrive_time = :a",
                                            ExpressionAttributeValues={":d": "2024-10-01T07:40:00Z", ":a": "later"})
-    leg = trip_of("F-OUT1")["legs"][0]
+    leg = door_trip("F-OUT1")["legs"][0]
     assert leg["depart_time"] is None and leg["arrive_time"] is None and leg["date"] == "2024-10-01"
 
 
@@ -144,7 +148,7 @@ def test_a_trip_names_its_stays_cars_and_drives():
     made(**STAY)
     made(**CAR, dropoff_place="Sample City D", dropoff_date="2024-10-05")
     made(**DRIVE, via=["the coast road"], means="my car")
-    t = trip_of("F-OUT1")
+    t = door_trip("F-OUT1")
     assert (t["stays"][0]["name"], t["stays"][0]["city"]) == ("Sample Inn", "Sample City B")
     assert (t["rentals"][0]["company"], t["rentals"][0]["dropoff_place"]) == ("Sample Car Hire", "Sample City D")
     leg = next(x for x in t["legs"] if x["kind"] == "drive")
@@ -160,7 +164,7 @@ def test_a_drive_takes_via_and_means_in_words_with_a_receipt_and_undo():
     v = rc["rows"][0]["values"]
     assert (v["via"], v["means"]) == (["the coast road"], "my car")
     tool = run("get_travel_record", record_id=row["key"])
-    assert tool["means"] == "road" and tool["means_text"] == "my car"  # what an older client sends back is still accepted
+    assert tool["means"] == "road" and "means_text" not in tool  # what an older client sends back is still accepted
     status, back = undo(rc)
     assert status == 200 and back["rows"][0]["values"] == row["values"] and back["undo"] is None
     assert rows()[row["key"]]["version"] == row["version"]
@@ -393,8 +397,40 @@ def test_no_tool_gains_a_field_a_kind_or_the_history():
     assert run("update_flight", flight_id="F-OUT1", depart_time="08:00")["error_envelope"]["code"] == "unknown_field"
     assert run("update_drive", drive_id=row["key"], means="my car")["error_envelope"]["code"] == "invalid"
     for out in (run("get_flight", flight_id="F-OUT1"), run("get_travel_record", record_id=row["key"]), run("search_travel_records"),
-                run("list_trips"), run("update_flight", flight_id="F-OUT1", airline="x") , run("cancel_drive", drive_id=row["key"])):
+                run("list_trips"), run("update_flight", flight_id="F-OUT1", flight_number="x") , run("cancel_drive", drive_id=row["key"])):
         assert rt.HISTORY not in json.dumps(out)
+
+
+# A trip's records as the tools answered them before FLY-TSK-102.
+TOOL_KEYS = {"legs": {"record_id", "kind", "date", "from", "to"}, "stays": {"record_id", "first_night", "checkout"},
+             "rentals": {"record_id", "pickup_date", "dropoff_date"}}
+
+
+def test_a_tools_trip_says_what_it_said_before_and_the_doors_row_says_more():
+    made(**STAY)
+    made(**CAR, dropoff_place="Sample City D")
+    made(**DRIVE, via=["the coast road"], means="my car")
+    amend(rows()["F-OUT1"], depart_time="07:40", arrive_time="09:55", airline="Sample Air", flight_number="SA1")
+    door = door_trip("F-OUT1")
+    for tool in (trip_of("F-OUT1"), run("get_trip", trip_key="F-OUT1")):
+        for part, keys in TOOL_KEYS.items():
+            assert tool[part] and all(set(x) == keys for x in tool[part])
+            assert all(set(x) == keys | set(lane_3a_trips.DOOR_ONLY[part]) for x in door[part])
+            assert [{k: x[k] for k in keys} for x in door[part]] == tool[part]
+        for word in ("Sample Inn", "Sample Car Hire", "Sample Air", "SA1", "the coast road", "my car", "07:40", "09:55"):
+            assert word not in json.dumps(tool)
+
+
+def test_no_tool_answers_with_a_value_only_the_door_writes():
+    row = made(**DRIVE)
+    amend(row, means="my car")
+    amend(rows()["F-OUT1"], depart_time="07:40", arrive_time="09:55")
+    for out in (run("get_flight", flight_id="F-OUT1"), run("search_flights"), run("update_flight", flight_id="F-OUT1", flight_number="x"),
+                run("cancel_flight", flight_id="F-OUT1", dry_run=True), run("get_travel_record", record_id=row["key"]),
+                run("search_travel_records"), run("update_drive", drive_id=row["key"], via=["x"])):
+        text = json.dumps(out)
+        assert out.get("success") is not False, text
+        assert not any(w in text for w in (*rt.DOOR_ONLY, "my car", "07:40", "09:55"))
 
 
 def test_only_the_human_door_reaches_the_set():
@@ -402,7 +438,8 @@ def test_only_the_human_door_reaches_the_set():
     body = {"kind": "amend", "key": "F-OUT1", "if_version": row["version"], "patch": {"depart_time": "07:40"}, "reason": "r"}
     for bad in (fx.token(principal_type="agent"), fx.other_key_token(), "an-api-key"):
         assert call("POST", BASE + "/intents", body, key="x", token=bad)[0] == 401
-        assert call("GET", BASE + "/rows", token=bad)[0] == 401
+        for rows_of in ("travel_records", "trips", "trip_corrections"):
+            assert call("GET", f"/records/recordsets/{rows_of}/rows", token=bad)[0] == 401
     assert rows()["F-OUT1"] == row
 
 
