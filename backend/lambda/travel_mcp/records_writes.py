@@ -1,4 +1,5 @@
-"""The write half of the records door (FLY-TSK-087, BRD DOC-D14184D324F0 6.7): trip corrections only.
+"""The write half of the records door (FLY-TSK-087, BRD DOC-D14184D324F0 6.7): trip corrections. The
+travel_records set shares the entry points here and keeps its own rules in records_travel (FLY-TSK-102).
 
   POST /records/recordsets/trip_corrections/intents     create | retire | undo   (Idempotency-Key header or body key)
   GET  /records/recordsets/{id}/writes                  the corrections' create and retire events as WriteEntry
@@ -195,13 +196,13 @@ def _undo(routes, intent, caller, key):
 _KINDS = {"create": _create, "retire": _retire, "undo": _undo}
 
 
-def _rejected(routes, exc):
+def _rejected(routes, exc, records=False):
     problem = {"type": f"about:blank#{exc.title.lower().replace(' ', '-')}", "title": exc.title, "status": exc.status,
                "detail": exc.detail}
     if exc.field is not None:
         problem["field"] = exc.field
     try:
-        _, _, vintage = routes._correction_rows({})
+        vintage = routes.records_travel._vintage(exc.rows or []) if records else routes._correction_rows({})[2]
     except Exception:  # noqa: BLE001 - the refusal stands without a vintage read
         vintage = ""
     return {"status": "conflict" if exc.conflict else "rejected", "rows": exc.rows or [], "problems": [problem],
@@ -225,7 +226,8 @@ def intent(routes, set_id, event, claims):
     """The response for POST /recordsets/{set_id}/intents."""
     caller = str(claims.get("sub") or "")
     try:
-        if set_id != SET:
+        records = set_id == routes.RECORDS
+        if set_id != SET and not records:
             raise Refusal(405, "Method not allowed", "This set takes no writes.")
         body = _body(event)
         headers = {str(k).lower(): str(v) for k, v in (event.get("headers") or {}).items() if v is not None}
@@ -233,25 +235,31 @@ def intent(routes, set_id, event, claims):
         if not key:
             raise Refusal(400, "Invalid request", "An intent carries an Idempotency-Key.", "idempotency_key")
         kind = body.get("kind")
-        if kind not in _KINDS:
-            raise Refusal(422, "Write refused", "This set takes create, retire and undo.", "kind", problem=True)
+        kinds = routes.records_travel.KIND_HANDLERS if records else _KINDS
+        if kind not in kinds:
+            took = "create, amend, retire and undo" if records else "create, retire and undo"
+            raise Refusal(422, "Write refused", f"This set takes {took}.", "kind", problem=True)
         if kind != "undo" and not (isinstance(body.get("reason"), str) and body["reason"].strip()):
             raise Refusal(422, "Write refused", "A reason is required.", "reason")
+        if records:
+            return routes._resp(200, routes.records_travel.write(kind, body, caller, key))
         return routes._resp(200, _KINDS[kind](routes, body, caller, key))
     except Refusal as exc:
         if (exc.problem or exc.status in (400, 405)) and not exc.conflict:
             extra = {"allow": "GET"} if exc.status == 405 else None
             return routes.problem(exc.status, exc.title, exc.detail, exc.field, extra=extra)
-        return routes._resp(exc.status, _rejected(routes, exc))
+        return routes._resp(exc.status, _rejected(routes, exc, set_id == routes.RECORDS))
 
 
 # --------------------------------------------------------------------------- writes log
 def writes(routes, set_id, claims):
     """The body of GET /recordsets/{set_id}/writes: oldest first, as the contract says (a view shows them newest first).
     The trips set is computed and has no writes: its log is empty, never a 404."""
+    caller = str(claims.get("sub") or "")
+    if set_id == routes.RECORDS:
+        return routes.records_travel.writes(caller)
     if set_id != SET:
         return []
-    caller = str(claims.get("sub") or "")
     audit = corrections.load_correction_audit()
     out = []
     for c in corrections.load_corrections(None, include_retired=True):

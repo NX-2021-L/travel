@@ -20,10 +20,10 @@ def routes(monkeypatch):
 def test_every_enum_column_serves_inline_options_from_the_contract(routes):
     import contract
     import trip_engine
-    want = {"kind": contract.CORRECTION_KINDS, "method": contract.CONFIRMATION_METHODS,
+    want = {"kind": contract.DOOR_CORRECTION_KINDS, "method": contract.CONFIRMATION_METHODS,
             "first_basis": contract.BASES, "last_basis": contract.BASES, "state": tuple(trip_engine.STATE_ORDER)}
     seen = {}
-    for d in routes.descriptors().values():
+    for d in (routes.descriptors()[i] for i in (routes.TRIPS, routes.CORRECTIONS)):
         for c in d["columns"]:
             if c["type"] == "enum":
                 assert [o["value"] for o in c["options"]] == list(want[c["id"]]), c["id"]

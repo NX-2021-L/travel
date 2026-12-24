@@ -6,7 +6,7 @@
   GET  /records/recordsets/{id}/writes     the corrections' create and retire events (records_writes)
   POST /records/recordsets/trip_corrections/intents   create | retire | undo, through the two tool handlers only
 
-Two sets, both served from what the tools already read; there is no business logic here, only shape:
+Two listed sets, both served from what the tools already read; there is no business logic here, only shape:
   trips             class derived, order fixed. Rows are lane_3a_trips._compute (trip_engine.compute_trips) ordered by
                     trip_engine.order_trips_for_listing. Params are the engine's set-level parameters (today, near_home_km).
                     Each row's source lists its record ids; excluded records, unapplied corrections and duplicate inputs
@@ -14,6 +14,8 @@ Two sets, both served from what the tools already read; there is no business log
   trip_corrections  class amend_with_audit, capabilities create and retire, reason required: lane_2e_corrections.
                     load_corrections, retired ones included. Writes go through record_trip_correction and
                     retire_trip_correction (records_writes); this module writes nothing itself.
+A third, travel_records (records_travel, FLY-TSK-102), is served and not listed: the records themselves, for a page that
+edits one in place. Its rows, checks and writes are that module's.
 
 Auth: a human-door token only (records_door.authenticate), any think sign-in (io, 2026-11-24: "Any think sign-in"; no
 per-subject list). Every refusal, descriptors included, is the same 401 problem.
@@ -33,6 +35,7 @@ from datetime import date
 import contract
 import lane_2e_corrections
 import records_door
+import records_travel
 import records_writes
 import trip_engine
 
@@ -40,8 +43,11 @@ PREFIX = "/records"
 JSON = "application/json"
 PROBLEM = "application/problem+json"
 
-SOURCE_SET = "travel_records"  # lineage target: the underlying travel records; not served as a set, so an {external} input
-TRIPS, CORRECTIONS = "trips", "trip_corrections"
+SOURCE_SET = records_travel.SET  # lineage target: the underlying travel records. Served, not listed (UNLISTED), so an {external} input
+TRIPS, CORRECTIONS, RECORDS = "trips", "trip_corrections", records_travel.SET
+# Served to a caller that names it, and left out of GET /recordsets: think draws a tab for every set listed there, and no
+# board draws one for this (FLY-TSK-102).
+UNLISTED = (RECORDS,)
 
 
 def _col(id_, label, type_, options=None, editable=False, **hint):
@@ -60,12 +66,13 @@ _GLOSSES = {
     "kind": {"returned": "i came home on a date no record shows", "left": "i set out on a date no record shows",
              "together": "these records are one trip", "leave_out": "this is not a trip",
              "confirmed": "the engine has it right. stop asking.",
-             contract.ADD_TO_TRIP: "these records belong to that trip"},
+             contract.ADD_TO_TRIP: "these records belong to that trip",
+             contract.OWN_TRIP: "this record is a trip of its own"},
     "method": {"examined": "looked at the records", "accepted_list": "accepted from the list"},
     "basis": {"recorded": "a record shows it", "derived": "worked out by a rule", "undecided": "not settled"},
     "state": {"under way": "under way", "upcoming": "upcoming", "planned": "planned, dates not settled", "past": "past"},
 }
-_VALUES = {"kind": contract.CORRECTION_KINDS, "method": contract.CONFIRMATION_METHODS,
+_VALUES = {"kind": contract.DOOR_CORRECTION_KINDS, "method": contract.CONFIRMATION_METHODS,
            "basis": contract.BASES, "state": tuple(trip_engine.STATE_ORDER)}
 
 
@@ -86,10 +93,11 @@ def _options(vocab):
 KIND_FIELDS = {
     "returned": ["date", "record_ids"], "left": ["date", "record_ids"], "together": ["record_ids"],
     "leave_out": ["record_ids"], "confirmed": ["record_ids", "first_date", "last_date"],
-    contract.ADD_TO_TRIP: ["record_ids", "trip_key"],
+    contract.ADD_TO_TRIP: ["record_ids", "trip_key"], contract.OWN_TRIP: ["record_ids"],
 }
 KIND_LABELS = {"returned": "returned", "left": "left", "together": "together", "leave_out": "leave out",
-               "confirmed": "confirmed", contract.ADD_TO_TRIP: contract.ADD_TO_TRIP.replace("_", " ")}
+               "confirmed": "confirmed", contract.ADD_TO_TRIP: contract.ADD_TO_TRIP.replace("_", " "),
+               contract.OWN_TRIP: contract.OWN_TRIP.replace("_", " ")}
 SERVE_OPTION_FIELDS = True
 
 
@@ -245,6 +253,7 @@ def descriptors() -> dict:
         CORRECTIONS: {"id": CORRECTIONS, "title": "trip corrections", "description": CORRECTIONS_DESCRIPTION, "key": "correction_id", "class": "amend_with_audit",
                       "capabilities": ["create", "retire"], "reason": "required", "collection": "client", "order": "free",
                       "columns": _correction_columns()},
+        RECORDS: records_travel.descriptor(),
     }
 
 
@@ -454,7 +463,7 @@ def _cursor(set_id, offset):
 
 
 def _rows_response(set_id, query):
-    rows, findings, vintage = (_trips_rows if set_id == TRIPS else _correction_rows)(query)
+    rows, findings, vintage = {TRIPS: _trips_rows, CORRECTIONS: _correction_rows, RECORDS: records_travel.rows}[set_id](query)
     start = _cursor_offset(set_id, query["cursor"]) if query.get("cursor") else 0
     end = len(rows)
     if query.get("limit"):
@@ -512,7 +521,7 @@ def handle(event, environ=None):
         if len(parts) == 3 and parts[0] == "recordsets" and parts[1] in sets and parts[2] == "writes":  # trips: an empty log
             return _resp(200, records_writes.writes(sys.modules[__name__], parts[1], claims))
         if parts == ["recordsets"]:
-            return _resp(200, [{"id": d["id"], "title": d["title"]} for d in sets.values()])
+            return _resp(200, [{"id": d["id"], "title": d["title"]} for d in sets.values() if d["id"] not in UNLISTED])
         if len(parts) == 3 and parts[0] == "recordsets" and parts[1] in sets and parts[2] == "descriptor":
             return _resp(200, sets[parts[1]])
         if len(parts) == 3 and parts[0] == "recordsets" and parts[1] in sets and parts[2] == "rows":

@@ -20,7 +20,7 @@ const results = await runConformance({
     createPatch: { kind: "leave_out", record_ids: ["F-GONE"] },
     auditCreatePatch: { kind: "leave_out", record_ids: ["F-GONE"] },
     readonlyColumn: "author",
-    outOfReachSet: "travel_records",
+    outOfReachSet: "home_places",
     unreachableKey: "fixture-unreachable-key",
     otherDoorToken: other,
     // test-server-only hooks (records_local_server.py --writable); the function serves neither
