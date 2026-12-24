@@ -27,7 +27,7 @@ REFRESHED = [SET, "trips"]
 UNDO_WINDOW = timedelta(seconds=300)
 # Canvas A7.7 (FLY-TSK-092): the panel never asks for method, supersedes or question_id. A confirmation made through
 # this door is "examined"; supersedes and question_id belong to the question flow (the MCP tools), not this door.
-CREATE_FIELDS = ("kind", "date", "record_ids", "first_date", "last_date")
+CREATE_FIELDS = ("kind", "date", "record_ids", "first_date", "last_date", "trip_key")
 DOOR_CONFIRMATION_METHOD = "examined"
 _STATUS = {"invalid": 422, "missing": 404, "not_allowed": 403, "duplicate": 422}
 # WriteEntry.principal names who wrote in words, never an identifier (io, 2026-11-25: no id on any DVP-PLN-021
@@ -149,7 +149,7 @@ def _same_create(held, intent, caller):
             "reason": intent.get("reason"), "author": caller}
     have = {"kind": held.get("kind"), "date": held.get("date"), "record_ids": sorted(held.get("record_ids") or []),
             "reason": held.get("reason"), "author": held.get("author")}
-    extra = {k: patch.get(k) for k in ("first_date", "last_date") if patch.get(k) is not None}
+    extra = {k: patch.get(k) for k in ("first_date", "last_date", "trip_key") if patch.get(k) is not None}
     return want == have and all(held.get(k) == v for k, v in extra.items()) and not (set(patch) - set(CREATE_FIELDS))
 
 

@@ -135,9 +135,8 @@ def _attach_retired(trips, retired):
                              for c in retired if ids & set(c["record_ids"])]
 
 
-async def _compute(today=None, near_home_km=None):
-    """today / near_home_km: optional overrides of the engine's set-level parameters (the /records routes pass them)."""
-    today = today or _today()
+async def _sources(today):
+    """The four sources, read once: what the engine takes, and every stored correction, retired included."""
     records = await asyncio.to_thread(_records)
     lo, hi = _window(records, today)
     try:
@@ -147,17 +146,39 @@ async def _compute(today=None, near_home_km=None):
     places = await _home_places()
     try:
         every = await asyncio.to_thread(lane_2e_corrections.load_corrections, None, True)  # retired included
-        corrections = [c for c in every if c["status"] == "active"]  # what the engine consumes
     except lane_2e_corrections._Fail as exc:
         raise _Refuse("missing", str(exc))
+    return records, _periods(read), places, every
+
+
+def _engine(sources, today, near_home_km=None, also=()):
+    """One engine run over the sources; `also`: corrections not stored, to see what they would do."""
+    records, periods, places, every = sources
+    corrections = [c for c in every if c["status"] == "active"] + list(also)  # what the engine consumes
+    extra = {} if near_home_km is None else {"near_home_km": near_home_km}
     try:
-        extra = {} if near_home_km is None else {"near_home_km": near_home_km}
-        result = trip_engine.compute_trips(records, _periods(read), today=today, home_places=places, corrections=corrections, **extra)
-        _attach_retired(result["trips"], [c for c in every if c["status"] != "active"])
-        result["all_corrections"] = [{k: c.get(k) for k in contract.CORRECTION_READ_FIELDS} for c in every]
-        return result, today
+        return trip_engine.compute_trips(records, periods, today=today, home_places=places, corrections=corrections, **extra)
     except trip_engine.NoHomeRecorded:
         raise _Refuse("NO_HOME_RECORDED", "No residence period is recorded in finance, so no trip can be told from home.")
+
+
+async def _compute(today=None, near_home_km=None):
+    """today / near_home_km: optional overrides of the engine's set-level parameters (the /records routes pass them)."""
+    today = today or _today()
+    sources = await _sources(today)
+    every = sources[3]
+    result = _engine(sources, today, near_home_km)
+    _attach_retired(result["trips"], [c for c in every if c["status"] != "active"])
+    result["all_corrections"] = [{k: c.get(k) for k in contract.CORRECTION_READ_FIELDS} for c in every]
+    return result, today
+
+
+async def look():
+    """FLY-TSK-100: a function from corrections not stored to the trips as they would be with them, over one read of
+    the sources. look()() is the trips as they are. Writes nothing. Raises _Refuse when the trips cannot be told."""
+    today = _today()
+    sources = await _sources(today)
+    return lambda *also: _engine(sources, today, also=also)
 
 
 # --------------------------------------------------------------------------- handlers
@@ -181,6 +202,13 @@ async def list_trips(arguments):
         return _fail(exc)
 
 
+def _records_on(trip, which):
+    """The ids of the trip's records that begin on its first date, or end on its last."""
+    ends = {"legs": ("date", "date"), "stays": ("first_night", "checkout"), "rentals": ("pickup_date", "dropoff_date")}
+    k = 0 if which == "first" else 1
+    return {r["record_id"] for part, days in ends.items() for r in trip[part] if r[days[k]] == trip[f"{which}_date"]}
+
+
 def _boundary(trip, which):
     rule = trip.get(f"{which}_rule")
     spec = contract.RULES.get(rule) or {}
@@ -190,7 +218,11 @@ def _boundary(trip, which):
     if basis == "recorded":
         # the corrections that set this boundary: `left` sets the first, `returned` the last (engine shape)
         kind = "left" if which == "first" else "returned"
-        out["corrections"] = [c for c in trip.get("corrections") or [] if c.get("kind") == kind and c.get("status") == "active"]
+        active = [c for c in trip.get("corrections") or [] if c.get("status") == "active"]
+        out["corrections"] = [c for c in active if c.get("kind") == kind]
+        if not out["corrections"] and trip.get(f"{which}_by") == "correction":  # a record added to the trip set it
+            on = _records_on(trip, which)
+            out["corrections"] = [c for c in active if c.get("kind") == contract.ADD_TO_TRIP and on & set(c["record_ids"])]
     return out
 
 

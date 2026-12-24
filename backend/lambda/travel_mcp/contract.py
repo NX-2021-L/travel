@@ -104,14 +104,20 @@ RECORD_KINDS = {
     "correction": {  # BRD 6.6
         "natural_key": ["kind", "date", "record_ids(sorted, comma-joined)", "created_at"],
         "fields": ["kind", "date", "record_ids", "reason", "author", "session", "question_id", "status",
-                   "created_at", "retired_at", "retired_by", "first_date", "last_date", "method", "supersedes"],
+                   "created_at", "retired_at", "retired_by", "first_date", "last_date", "method", "supersedes",
+                   "trip_key", "trip_anchor"],
         "required": ["kind", "record_ids"],
         "mutable": ["status", "retired_at", "retired_by"],  # retire only; a correction is never deleted
         "date_iso": "date", "index_area_id": None, "place_ends": {},
     },
 }
 DRIVE_MEANS = ("road",)  # rail, sea, other are later values
-CORRECTION_KINDS = ("returned", "left", "together", "leave_out", "confirmed")
+# The two trip membership gestures (FLY-TSK-100, design note DOC-2C1EA3FEC155) are corrections. Taking a record out of a
+# trip is `leave_out`. Adding one to a chosen trip is ADD_TO_TRIP: the kind's NAME is io's to give, so it is written here
+# and nowhere else. To rename it, change this value, run scripts/emit_caps.py, and update the pinned schema fixture.
+TAKE_OUT = "leave_out"
+ADD_TO_TRIP = "bring_in"
+CORRECTION_KINDS = ("returned", "left", "together", TAKE_OUT, "confirmed", ADD_TO_TRIP)
 CONFIRMATION_METHODS = ("examined", "accepted_list")  # how io came to confirm a trip (kind confirmed)
 ARCS = ("detected", "proposed", "confirmed")  # a trip's arc, read from the records and the confirmations
 CORRECTION_STATUSES = ("active", "retired")
@@ -285,7 +291,9 @@ _NEW.update({
                                      "record_ids": _p("array", items=_S()), "reason": _S(), "question_id": _S(),
                                      "first_date": _S("ISO date; kind confirmed only"), "last_date": _S("ISO date; kind confirmed only"),
                                      "method": _S("kind confirmed only", enum=list(CONFIRMATION_METHODS)),
-                                     "supersedes": _p("array", "kind confirmed only: confirmation ids this one replaces", items=_S()), **_SESSION},
+                                     "supersedes": _p("array", "kind confirmed only: confirmation ids this one replaces", items=_S()),
+                                     "trip_key": _S(f"kind {ADD_TO_TRIP} only, and required: the key of the trip the records are added to"),
+                                     **_SESSION},
                                     ["kind", "record_ids"])),
     "retire_trip_correction": ("write", "2E", "Retire a correction, reopening what it closed. Never deletes.",
                                _obj({"correction_id": _S(), "reason": _S(), **_SESSION}, ["correction_id"])),
