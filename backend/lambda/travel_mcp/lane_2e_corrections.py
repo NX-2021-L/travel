@@ -9,7 +9,7 @@ module owns the corrections' storage and the one small surface the engine and th
     load_corrections(table=None, include_retired=False) -> list[dict]   # storage read, paginated Scan
     engine_corrections(table=None)                      -> list[dict]   # ACTIVE corrections, deterministic order
 
-Each returned dict: correction_id, kind (returned|left|together|leave_out), date, record_ids (sorted),
+Each returned dict: correction_id, kind (contract.CORRECTION_KINDS), date, record_ids (sorted),
 reason, author, session, question_id, status, created_at, retired_at, retired_by.
 Retiring flips status to "retired"; the row stays. Dropping retired rows from the engine's input is
 what reopens the trip: the rebuild without the correction is the pre-correction shape.
@@ -17,6 +17,10 @@ what reopens the trip: the rebuild without the correction is the pre-correction 
 Storage note: every records-table item carries the record kind in attribute `kind` (the listing is a
 Scan filtered on it), so a correction row has kind="correction" and keeps the correction kind in
 `correction_kind`. The dicts above present it back as `kind`, the contract's field name.
+
+Trip membership (FLY-TSK-100, design note DOC-2C1EA3FEC155): taking a record out of a trip is contract.TAKE_OUT; adding
+one to a chosen trip is contract.ADD_TO_TRIP. An adding is checked against the trips before it is stored, by the engine's
+own rule, and refused with a sentence. A dry run of either says which trips would change.
 
 Nothing in this module deletes an item (tests/test_lane_2e_corrections.py proves it).
 """
@@ -107,6 +111,9 @@ def _unreachable(exc):
 
 # --------------------------------------------------------------------------- the engine-facing surface
 _CONFIRMED_ONLY = ("first_date", "last_date", "method", "supersedes")
+# trip_key: the trip as the caller named it. trip_anchor: set here, the first record that is in that trip by its own
+# evidence; the engine follows it, because a trip's key can itself be a record that was added.
+_ADDING_ONLY = ("trip_key", "trip_anchor")
 
 
 def _present(item):
@@ -121,6 +128,8 @@ def _present(item):
     if item.get("correction_kind") == "confirmed":  # the four fields of a confirmation; other kinds keep their shape
         out.update(first_date=item.get("first_date"), last_date=item.get("last_date"), method=item.get("method"),
                    supersedes=sorted(item.get("supersedes") or []))
+    if item.get("correction_kind") == contract.ADD_TO_TRIP:
+        out.update({f: item.get(f) for f in _ADDING_ONLY})
     return out
 
 
@@ -204,6 +213,11 @@ def _validate(args):
     if kind == "together" and len(ids) < 2:
         raise _Fail("invalid", "a 'together' correction needs at least two record_ids", "record_ids")
     _validate_confirmed(args, kind)
+    trip = args.get("trip_key")
+    if kind == contract.ADD_TO_TRIP and (not isinstance(trip, str) or not trip.strip()):
+        raise _Fail("invalid", f"trip_key is required for a '{kind}' correction: the key of the trip the records are added to.", "trip_key")
+    if kind != contract.ADD_TO_TRIP and trip is not None:
+        raise _Fail("invalid", f"trip_key belongs to a '{contract.ADD_TO_TRIP}' correction only, not '{kind}'.", "trip_key")
     for opt in ("reason", "question_id", "session"):
         if args.get(opt) is not None and not isinstance(args[opt], str):
             raise _Fail("invalid", f"{opt} must be a string", opt)
@@ -293,6 +307,8 @@ def _build_item(args, kind, when, ids):
         item.update(first_date=args["first_date"], last_date=args["last_date"], method=args["method"])
         if args.get("supersedes"):
             item["supersedes"] = sorted(set(args["supersedes"]))
+    if kind == contract.ADD_TO_TRIP:
+        item["trip_key"] = args["trip_key"].strip()
     for opt in ("reason", "question_id"):
         if args.get(opt):
             item[opt] = args[opt]
@@ -300,11 +316,114 @@ def _build_item(args, kind, when, ids):
 
 
 _INTENT_FIELDS = ("correction_kind", "date", "record_ids", "reason", "question_id", "first_date", "last_date", "method",
-                  "supersedes", "author")
+                  "supersedes", "trip_key", "author")
 
 
 def _same_intent(held, item):
     return all(held.get(k) == item.get(k) for k in _INTENT_FIELDS)
+
+
+# --------------------------------------------------------------------------- trip membership (FLY-TSK-100)
+# One sentence for each reason the engine gives (trip_engine.NOT_PLACED). {what} names the records, {trip} the trip's
+# dates, {date} the day at fault.
+WHY_NOT = {
+    "no_trip": "There is no trip to add to: the record that stands for the trip is in no trip now.",
+    "not_live": "{what} cannot be added: cancelled, or missing a date or place the trips are read from.",
+    "in_another_trip": "{what} is already in another trip. Take it out of that trip first, then add it here.",
+    "apart": "{what} cannot belong to the trip of {trip}: at least one whole day lies between them.",
+    "passes_home": "{what} cannot belong to the trip of {trip}: it leaves or reaches home on {date}, in the middle of the trip.",
+    "runs_into": "{what} cannot belong to the trip of {trip}: the trip would then run into the one that begins {date}.",
+    "no_longer_a_trip": "{what} cannot be added: the trip of {trip} would become a day out and back, which is no trip.",
+    "outside": "{what} cannot belong to the trip of {trip}: a stored correction already sets where that trip begins or ends.",
+}
+
+
+def _lane_3a():
+    import lane_3a_trips  # looked up lazily: it imports us
+    return lane_3a_trips
+
+
+def _what(ids, asked):
+    """The page shows these sentences, and no screen shows an id: one record asked for is "This record". With several,
+    the caller has to know which are at fault, so they are named."""
+    if len(asked) == 1:
+        return "This record"
+    return f"Record {ids[0]}" if len(ids) == 1 else f"Each of records {', '.join(ids)}"
+
+
+def _run_of(t):
+    return f"{t['first_date']} to {t['last_date']}"
+
+
+def _refuse_adding(why, trip, asked):
+    text = WHY_NOT[why["code"]].format(what=_what(why["record_ids"], asked), trip=_run_of(trip), date=why.get("date"))
+    raise _Fail("invalid", f"{text} Nothing was written.", "trip_key" if why["code"] == "no_trip" else "record_ids")
+
+
+def _choose_trip(item, trips):
+    """Find the chosen trip and set the item's anchor: the first of its records that no adding put there."""
+    trip = next((t for t in trips if t["key"] == item["trip_key"]), None)
+    if trip is None:
+        raise _Fail("invalid", "There is no trip with that key. Trips are worked out on each read, so a key can change: "
+                               "list the trips again. Nothing was written.", "trip_key")
+    there = [i for i in item["record_ids"] if i in trip["record_ids"]]
+    if there:
+        raise _Fail("invalid", f"{_what(there, item['record_ids'])} is already in the trip of {_run_of(trip)}. Nothing was written.", "record_ids")
+    put = {i for c in trip["corrections"] if c["kind"] == contract.ADD_TO_TRIP for i in c["record_ids"]}
+    item["trip_anchor"] = next((i for i in trip["record_ids"] if i not in put), trip["key"])
+    return trip
+
+
+_SHOWN = ("key", "place", "first_date", "first_basis", "last_date", "last_basis", "nights", "record_ids")
+
+
+def _effect(before, after, ids):
+    """What a correction would change: the trips that differ, and which of its records are in no trip. -> (diff, warnings)"""
+    was, now = ([{k: t[k] for k in _SHOWN} for t in r["trips"]] for r in (before, after))
+    loose = [sorted({x["record_id"] for x in r["excluded"]} & set(ids)) for r in (before, after)]
+    diff = [{"pointer": "/trips", "before": [t for t in was if t not in now], "after": [t for t in now if t not in was]},
+            {"pointer": "/in_no_trip", "before": loose[0], "after": loose[1]}]
+    had = {c.get("correction_id") for c in before["unapplied_corrections"]}
+    lost = [str(c.get("correction_id")) for c in after["unapplied_corrections"] if c.get("correction_id") not in had]
+    warnings = [f"Stored corrections that would no longer apply: {', '.join(lost)}"] if lost else []
+    if not diff[0]["before"] and not diff[0]["after"]:
+        warnings.append("No trip would change")
+    return diff, warnings
+
+
+async def _membership(item, dry_run):
+    """Check an adding against the trips, and work out what either gesture would do. -> (diff or None, warnings).
+    An adding that cannot be checked is refused; a taking out never depends on the trips, so its preview only says so."""
+    lane, adding = _lane_3a(), item["correction_kind"] == contract.ADD_TO_TRIP
+    if not adding and not (dry_run and item["correction_kind"] == contract.TAKE_OUT):
+        return None, []
+    try:
+        trips_with = await lane.look()
+        before = trips_with()
+        trip = _choose_trip(item, before["trips"]) if adding else None
+        after = trips_with(_present(item))
+    except lane._Refuse as exc:
+        if adding:
+            raise
+        return None, [f"What this would do to the trips could not be worked out: {exc.message}"]
+    if adding:
+        why = next((c["not_placed"] for c in after["unapplied_corrections"]
+                    if c.get("correction_id") == item["record_id"] and c.get("not_placed")), None)
+        if why:
+            _refuse_adding(why, trip, item["record_ids"])
+    return _effect(before, after, item["record_ids"])
+
+
+def _held_replay(table, item):
+    """The row an earlier send of this records-door intent made, or None. Read before an adding is checked: by then its
+    records are in the trip, and the check would refuse the replay."""
+    if not item.get("idempotency_key"):
+        return None
+    try:
+        held = table.get_item(Key={"pk": item["pk"], "sk": item["sk"]}, ConsistentRead=True).get("Item")
+    except (ClientError, BotoCoreError) as exc:
+        raise _unreachable(exc)
+    return held if held and _same_intent(held, item) else None
 
 
 # --------------------------------------------------------------------------- handlers
@@ -317,6 +436,13 @@ async def record_trip_correction(arguments):
         check_record_ids_exist(ids, table)  # unknown ids are refused, dry run included
         check_supersedes_exist(args, table)
         item = _build_item(args, kind, when, ids)
+        held = None if dry_run or kind != contract.ADD_TO_TRIP else _held_replay(table, item)
+        if held:
+            return lf._success(_present(held))
+        try:
+            diff, warnings = await _membership(item, dry_run)
+        except _lane_3a()._Refuse as exc:  # the trips cannot be told now, so an adding cannot be checked
+            return _lane_3a()._fail(exc)
         if dry_run:
             return lf._resolved_call(
                 "record_trip_correction", args, idem_key,
@@ -324,6 +450,7 @@ async def record_trip_correction(arguments):
                 ["dynamodb:PutItem"],
                 placeholders=[{"pointer": "/result/correction_id", "label": "server-minted correction id"},
                               {"pointer": "/result/created_at", "label": "server-minted timestamp"}],
+                diff=diff, warnings=warnings,
                 sentence=f"Record a '{kind}' correction over {len(ids)} record(s), authored by {item['author']}",
             )
         try:

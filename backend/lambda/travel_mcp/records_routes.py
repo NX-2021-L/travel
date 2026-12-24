@@ -59,7 +59,8 @@ def _col(id_, label, type_, options=None, editable=False, **hint):
 _GLOSSES = {
     "kind": {"returned": "i came home on a date no record shows", "left": "i set out on a date no record shows",
              "together": "these records are one trip", "leave_out": "this is not a trip",
-             "confirmed": "the engine has it right. stop asking."},
+             "confirmed": "the engine has it right. stop asking.",
+             contract.ADD_TO_TRIP: "these records belong to that trip"},
     "method": {"examined": "looked at the records", "accepted_list": "accepted from the list"},
     "basis": {"recorded": "a record shows it", "derived": "worked out by a rule", "undecided": "not settled"},
     "state": {"under way": "under way", "upcoming": "upcoming", "planned": "planned, dates not settled", "past": "past"},
@@ -85,9 +86,10 @@ def _options(vocab):
 KIND_FIELDS = {
     "returned": ["date", "record_ids"], "left": ["date", "record_ids"], "together": ["record_ids"],
     "leave_out": ["record_ids"], "confirmed": ["record_ids", "first_date", "last_date"],
+    contract.ADD_TO_TRIP: ["record_ids", "trip_key"],
 }
 KIND_LABELS = {"returned": "returned", "left": "left", "together": "together", "leave_out": "leave out",
-               "confirmed": "confirmed"}
+               "confirmed": "confirmed", contract.ADD_TO_TRIP: contract.ADD_TO_TRIP.replace("_", " ")}
 SERVE_OPTION_FIELDS = True
 
 
@@ -148,6 +150,7 @@ CORRECTION_COLUMNS = [
     _col("created_at", "created", "text", default_hidden=True),
     _col("first_date", "first date", "date", editable=True, default_hidden=True),
     _col("last_date", "last date", "date", editable=True, default_hidden=True),
+    _col("trip_key", "trip", "text", editable=True, default_hidden=True),  # the trip an adding names (FLY-TSK-100)
     _col("method", "method", "enum", _options("method"), default_hidden=True),
     _col("supersedes", "supersedes", "json", default_hidden=True),
     # label (lane 2AS, 3A pass 3 N27): the row's name for people, "<kind word> · <date>", hidden. The kit names a row by

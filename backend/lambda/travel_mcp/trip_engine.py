@@ -15,8 +15,8 @@ ENTRY POINT
                    last_night (None = open), optional city/state/country/tenure/evidence. An
                    optional `places` list ({place_id, area_id, lat, lon, radius_km}) is accepted.
     home_places    home_places records ({residence_uid, valid_from, valid_to, places, status}).
-    corrections    correction records (kind returned|left|together|leave_out|confirmed, date, record_ids,
-                   status, author, question_id).
+    corrections    correction records (kind one of contract.CORRECTION_KINDS, date, record_ids,
+                   status, author, question_id; contract.ADD_TO_TRIP also trip_key and trip_anchor).
     today          ISO date or date; required, because the engine never reads a clock.
     Raises NoHomeRecorded when home_periods is empty (the read's NO_HOME_RECORDED refusal).
 
@@ -32,6 +32,11 @@ contract.BASES: `recorded`; `derived` with the name of the rule in first_rule / 
 forced, a_move); or `undecided`, which still shows a bound when one exists (rule `bounded`).
 A boundary set by an active correction reads `recorded`, and the correction is listed in `corrections`.
 
+Membership (FLY-TSK-100, design note DOC-2C1EA3FEC155): a contract.ADD_TO_TRIP correction places records that are in no
+trip into the trip holding its trip_anchor, after every trip is cut, so it never changes how another trip is cut. One
+that cannot be placed moves nothing and is in unapplied_corrections with `not_placed` {code in NOT_PLACED, record_ids,
+date}. The newest active taking out or adding that names a record decides for it.
+
 Determinism: inputs are sorted by explicit keys, sets are never iterated unsorted.
 """
 import datetime as _dt
@@ -43,6 +48,8 @@ DISPOSITIONS = contract.DISPOSITIONS  # the vocabulary lives in the contract
 KIND_ORDER = {"flight": 0, "drive": 1, "lodging": 2, "car_rental": 3}
 STATE_ORDER = {"under way": 0, "upcoming": 1, "planned": 2, "past": 3}
 _ONE = _dt.timedelta(days=1)
+# Why an addition was not placed (_placement); the write path has one sentence for each (lane_2e_corrections.WHY_NOT).
+NOT_PLACED = ("no_trip", "not_live", "in_another_trip", "apart", "passes_home", "runs_into", "no_longer_a_trip", "outside")
 
 
 class NoHomeRecorded(Exception):
@@ -174,6 +181,13 @@ def _home_uid(end, periods):
     return None
 
 
+def _home_ends(m, home):
+    """-> (uid of the home a movement leaves or None, uid of the home it reaches or None)."""
+    pto = home.on(m["date"])[0]
+    pfrom = pto + [p for p in home.on(m["date"] - _ONE)[0] if p not in pto]  # slept at the old home the night before
+    return _home_uid(m["frm"], pfrom), _home_uid(m["to"], pto)
+
+
 # --------------------------------------------------------------------------- stretches
 def _stretch(m, start_rec, lo, uid):
     return {"movs": [m], "start_rec": start_rec, "end_rec": False, "lo": lo, "hi": None, "uid": uid,
@@ -202,9 +216,7 @@ def _cut(movs, home, excluded):
     stretches, cur, last_arrival = [], None, None
     for m in line:
         d = m["date"]
-        pto = home.on(d)[0]
-        pfrom = pto + [p for p in home.on(d - _ONE)[0] if p not in pto]  # slept at the old home the night before
-        from_uid, to_uid = _home_uid(m["frm"], pfrom), _home_uid(m["to"], pto)
+        from_uid, to_uid = _home_ends(m, home)
         fh, th = from_uid is not None, to_uid is not None
         if fh and th:
             if cur is not None:
@@ -279,7 +291,17 @@ def _attach(stretches, presences, home, excluded):
 
 # --------------------------------------------------------------------------- boundaries
 def _all(s):
-    return s["movs"] + s["lodging"] + s["rentals"]
+    """Every event of the stretch. `added`: movements an addition placed, kept apart from the stretch's own `movs`,
+    which alone say how it was cut; placed stays and rentals sit in lodging and rentals. `placed` lists all of them."""
+    return s["movs"] + s.get("added", []) + s["lodging"] + s["rentals"]
+
+
+def _begin(e):
+    return e.get("start") or e["date"]
+
+
+def _end_day(e):
+    return e.get("checkout") or e["date"]
 
 
 def _evidence(s):
@@ -316,12 +338,15 @@ def _finish(s):
     return s["last_ev"], "undecided", None
 
 
-def _places_visited(s):
-    """Rule connection_or_visit: a place left the day it was reached is a connection, not a place visited."""
+def _places_visited(s, home=None):
+    """Rule connection_or_visit: a place left the day it was reached is a connection, not a place visited.
+    `home` is given for a trip with placed records: a movement that reaches home there visits no place."""
     movs, vis = s["movs"], []
     for i, m in enumerate(movs):
         last = i + 1 == len(movs)
         if (not last and movs[i + 1]["date"] == m["date"]) or (last and s["end_rec"]):
+            continue
+        if home is not None and _home_ends(m, home)[1] is not None:
             continue
         vis.append(m["to"])
     if not movs:
@@ -377,9 +402,10 @@ def compute_trips(records, home_periods, *, today, home_places=(), corrections=(
     corr = sorted((c for c in corrections if c.get("status", "active") == "active"),
                   key=lambda c: (str(c.get("kind")), str(c.get("date")), ",".join(sorted(c.get("record_ids") or [])),
                                  str(c.get("created_at"))))
-    left_out = {i for c in corr if c.get("kind") == "leave_out" for i in (c.get("record_ids") or [])}
+    left_out = {i for c in corr if c.get("kind") == contract.TAKE_OUT for i in (c.get("record_ids") or [])}
 
     excluded, seen, events, repeated = [], set(), [], []
+    live = {}  # every record that is not cancelled and can be read, left out ones included: what an addition may place
     for rec in sorted(records, key=lambda r: (_rid(r), str(r.get("status")), str(r.get("date_iso") or r.get("first_night")))):
         rid, kind = _rid(rec), _kind_of(rec)
         why = None
@@ -391,7 +417,9 @@ def compute_trips(records, home_periods, *, today, home_places=(), corrections=(
         elif rid in left_out:
             why = ("left_out", "a leave_out correction")
         seen.add(rid)
-        ev = None if why else _normalise(rec)
+        ev = None if why and why[0] == "cancelled" else _normalise(rec)
+        if ev is not None:
+            live[rid] = ev
         if why is None and ev is None:
             why = ("unreadable", "missing or invalid fields")
         if why:
@@ -407,20 +435,23 @@ def compute_trips(records, home_periods, *, today, home_places=(), corrections=(
     stretches.sort(key=lambda s: (s["first_ev"], min(e["id"] for e in _all(s))))
     stretches, applied = _merge_together(stretches, corr)
 
-    trips = []
+    kept = []
     for s in stretches:
-        trip = _finalize(s, home, today, corr, applied, near_home_km)
-        if trip is None:
+        b = _bounds(s, home, corr)
+        applied.update(id(c) for c in b["corrections"])
+        if b["day_out"]:
             excluded.extend({"record_id": e["id"], "kind": e["kind"], "disposition": "day_out_and_back",
                              "detail": "left and arrived home on the same day"} for e in _all(s))
         else:
-            trips.append(trip)
+            kept.append(s)
+    not_placed = _place_additions(kept, live, excluded, home, corr, applied)
+    trips = [_finalize(s, home, today, corr, near_home_km) for s in kept]
     trips.sort(key=lambda t: (t["first_date"], t["key"]))
     _signals(trips)
     superseded = _superseded(corr)
     _arc(trips, [c for c in corr if c.get("kind") == "confirmed" and id(c) not in superseded], applied)
     excluded.sort(key=lambda x: (x["record_id"], x["disposition"]))
-    unapplied = _unapplied(corr, applied, seen)
+    unapplied = _unapplied(corr, applied, seen, not_placed)
     return {"trips": trips, "excluded": excluded, "unapplied_corrections": unapplied,
             "duplicate_inputs": sorted(set(repeated))}
 
@@ -448,18 +479,131 @@ def _arc(trips, confirmations, applied):
             t["arc"], t["confirmation_id"] = ("proposed" if quiet else "detected"), None
 
 
-def _unapplied(corr, applied, held):
+def _unapplied(corr, applied, held, not_placed):
     """Every active correction that no longer fits: it matched nothing, or it names a record id the engine does not hold
-    (any kind, leave_out included). A confirmation that another active confirmation supersedes is not reported."""
+    (any kind, leave_out included). A confirmation that another active confirmation supersedes is not reported.
+    An addition that could not be placed says why in `not_placed`."""
     gone = _superseded(corr)
     out = []
     for c in corr:
-        unknown = sorted(i for i in (c.get("record_ids") or []) if i not in held)
-        if unknown:
+        unknown = sorted({i for i in _named(c) if i not in held})
+        if id(c) in not_placed:
+            out.append({**c, "not_placed": not_placed[id(c)], **({"unknown_record_ids": unknown} if unknown else {})})
+        elif unknown:
             out.append({**c, "unknown_record_ids": unknown})
-        elif c.get("kind") != "leave_out" and id(c) not in applied and id(c) not in gone:
+        elif c.get("kind") != contract.TAKE_OUT and id(c) not in applied and id(c) not in gone:
             out.append(c)
     return out
+
+
+def _anchor(c):
+    return c.get("trip_anchor") or c.get("trip_key")
+
+
+def _named(c):
+    """The record ids a correction names; an addition also names the record that stands for its trip."""
+    return list(c.get("record_ids") or []) + ([_anchor(c)] if c.get("kind") == contract.ADD_TO_TRIP and _anchor(c) else [])
+
+
+def _said_when(c):
+    return str(c.get("created_at")), str(c.get("correction_id"))
+
+
+def _place_additions(stretches, live, excluded, home, corr, applied):
+    """Place each addition, oldest first, in the stretch holding its anchor; changes `stretches` and `excluded` in place.
+    -> {id(correction): {code, record_ids, date}} for those that could not be placed."""
+    word = {}  # record id -> the newest taking out or adding that names it
+    for c in sorted((c for c in corr if c.get("kind") in (contract.TAKE_OUT, contract.ADD_TO_TRIP)), key=_said_when):
+        word.update((i, c) for i in (c.get("record_ids") or []))
+    refused = {}
+    for c in sorted((c for c in corr if c.get("kind") == contract.ADD_TO_TRIP), key=_said_when):
+        ids = sorted(i for i in set(c.get("record_ids") or []) if word[i] is c)
+        if not ids:  # a newer correction decides for every record it names: overruled, not at fault
+            applied.add(id(c))
+            continue
+        at, cand, no = _placement(stretches, ids, _anchor(c), live, home, corr)
+        if no:
+            refused[id(c)] = no
+            continue
+        stretches[at] = {**cand, "joined": cand.get("joined", []) + [c]}
+        put = set(ids)
+        excluded[:] = [x for x in excluded if x["record_id"] not in put]
+        applied.add(id(c))
+    return refused
+
+
+def _placement(stretches, ids, anchor, live, home, corr):
+    """The one rule for what can belong to a trip (design note 3.3). -> (index, the stretch with the records in it, None)
+    or (None, None, {code, record_ids, date}). Never guesses: every record is placed, or none is."""
+    def no(code, which=ids, date=None):
+        return None, None, {"code": code, "record_ids": list(which), "date": _iso(date)}
+
+    at = next((k for k, s in enumerate(stretches) if any(e["id"] == anchor for e in _all(s))), None)
+    if at is None:
+        return no("no_trip")
+    s = stretches[at]
+    here = {e["id"] for e in _all(s)}
+    ids = [i for i in ids if i not in here]  # one the records already put there needs no placing
+    elsewhere = {e["id"] for k, o in enumerate(stretches) if k != at for e in _all(o)}
+    if any(i in elsewhere for i in ids):
+        return no("in_another_trip", [i for i in ids if i in elsewhere])
+    if any(i not in live for i in ids):
+        return no("not_live", [i for i in ids if i not in live])
+    was = _bounds(s, home, corr)
+
+    # a trip is an unbroken run of days: each record must meet it with no whole day between, through another one or not.
+    # Movements whose way out or back is undecided, with nothing to bound it, leave that side open (as _window does).
+    lo = _dt.date.min if s["movs"] and was["fb"] == "undecided" and s["lo"] is None else was["fd"]
+    hi = _dt.date.max if s["movs"] and was["lb"] == "undecided" and s["hi"] is None else was["ld"]
+    rest = [live[i] for i in ids]
+    while True:
+        meets = [e for e in rest if (_begin(e) - hi).days <= 1 and (lo - _end_day(e)).days <= 1]
+        if not meets:
+            break
+        lo, hi = min([lo] + [_begin(e) for e in meets]), max([hi] + [_end_day(e) for e in meets])
+        rest = [e for e in rest if all(e is not m for m in meets)]
+    if rest:
+        return no("apart", [e["id"] for e in rest])
+
+    new = [live[i] for i in ids]
+    moves = [e for e in new if "frm" in e]
+    line = s["movs"] + s.get("added", []) + moves
+    for m in moves:  # a trip leaves home once and reaches home once
+        leaves, reaches = (u is not None for u in _home_ends(m, home))
+        others = [o["date"] for o in line if o is not m]
+        late = any(d < m["date"] for d in others) or (was["fb"] == "recorded" and m["date"] > was["fd"])
+        early = any(d > m["date"] for d in others) or (was["lb"] == "recorded" and m["date"] < was["ld"])
+        if (leaves and not reaches and late) or (reaches and not leaves and early) or \
+                (leaves and reaches and was["fd"] < m["date"] < was["ld"]):
+            return no("passes_home", [m["id"]], m["date"])
+
+    cand = {**s, "added": s.get("added", []) + moves, "placed": s.get("placed", []) + new,
+            "lodging": s["lodging"] + [e for e in new if e["kind"] == "lodging"],
+            "rentals": s["rentals"] + [e for e in new if e["kind"] == "car_rental"]}
+    cand["first_ev"], cand["last_ev"] = _evidence(cand)
+    now = _bounds(cand, home, corr)
+    if now["day_out"]:
+        return no("no_longer_a_trip")
+    out = [e["id"] for e in cand["placed"] if _begin(e) < now["fd"] or _end_day(e) > now["ld"]]
+    if out:
+        return no("outside", out)
+    before, after = _span(s, was), _span(cand, now)
+    for k, o in enumerate(stretches):
+        other = _span(o, _bounds(o, home, corr)) if k != at else None
+        if other and _cross(after, other) and not _cross(before, other):
+            return no("runs_into", ids, other[0])
+    return at, cand, None
+
+
+def _span(s, b):
+    """The days a trip is known to cover: its dates, or its records' where a boundary is undecided."""
+    evs = _all(s)
+    return (b["fd"] if b["fb"] != "undecided" else min(_begin(e) for e in evs),
+            b["ld"] if b["lb"] != "undecided" else max(_end_day(e) for e in evs))
+
+
+def _cross(a, b):
+    return a[0] < b[1] and a[1] > b[0]  # one may end the day the other begins
 
 
 def _merge_together(stretches, corr):
@@ -486,13 +630,29 @@ def _merge_together(stretches, corr):
     return out, applied
 
 
-def _finalize(s, home, today, corr, applied, near_km):
+def _bounds(s, home, corr):
+    """The stretch's two boundaries and the corrections that touch it: its own records by rule, then the records an
+    addition placed, then a stored left or returned, which has the last word."""
     ids = {e["id"] for e in _all(s)}
     fd, fb, fr = _start(s)
     ld, lb, lr = _finish(s)
     # first_by / last_by (FLY-TSK-091): what set a recorded boundary, the movement's record kind or "correction".
     fby = s["movs"][0]["kind"] if fb == "recorded" and s["movs"] else None
     lby = s["movs"][-1]["kind"] if lb == "recorded" and s["movs"] else None
+    if s.get("placed"):
+        ends = [(m["date"], *(u is not None for u in _home_ends(m, home))) for m in s.get("added", [])]
+        away, back = [d for d, a, z in ends if a and not z], [d for d, a, z in ends if z and not a]
+        if away and (fb != "recorded" or min(away) < fd):  # it leaves home: that settles the first date
+            fd, fb, fr, fby = min(away), "recorded", None, "correction"
+        if back and (lb != "recorded" or max(back) > ld):
+            ld, lb, lr, lby = max(back), "recorded", None, "correction"
+        first, last = min(map(_begin, s["placed"])), max(map(_end_day, s["placed"]))
+        if first < fd:  # the trip holds the record, so its dates do; an undecided boundary stays undecided
+            fd, fr = first, None
+            fb, fby = (fb, fby) if fb == "undecided" else ("recorded", "correction")
+        if last > ld:
+            ld, lr = last, None
+            lb, lby = (lb, lby) if lb == "undecided" else ("recorded", "correction")
     mine = []
     for c in corr:
         if not ids & set(c.get("record_ids") or []):
@@ -501,12 +661,22 @@ def _finalize(s, home, today, corr, applied, near_km):
             ld, lb, lr, lby = _d(c["date"]), "recorded", None, "correction"
         elif c.get("kind") == "left" and _d(c.get("date")):
             fd, fb, fr, fby = _d(c["date"]), "recorded", None, "correction"
-        elif c.get("kind") != "together":
+        elif c.get("kind") != "together" and all(c is not j for j in s.get("joined", [])):
             continue
         mine.append(c)
-        applied.add(id(c))
-    if fb != "undecided" and lb != "undecided" and fd == ld:
-        return None  # a day out and back is no trip
+    return {"fd": fd, "fb": fb, "fr": fr, "fby": fby, "ld": ld, "lb": lb, "lr": lr, "lby": lby, "corrections": mine,
+            "day_out": fb != "undecided" and lb != "undecided" and fd == ld}  # a day out and back is no trip
+
+
+def _finalize(s, home, today, corr, near_km):
+    b = _bounds(s, home, corr)
+    fd, fb, fr, fby, ld, lb, lr, lby, mine = (b[k] for k in ("fd", "fb", "fr", "fby", "ld", "lb", "lr", "lby", "corrections"))
+    if s.get("added"):  # one line of movements from here on; the boundaries are settled
+        by_day = {}
+        for m in s["movs"] + s["added"]:
+            by_day.setdefault(m["date"], []).append(m)
+        s = {**s, "movs": [m for d in sorted(by_day) for m in _order_day(by_day[d])], "added": []}
+        s["first_ev"], s["last_ev"] = _evidence(s)
     recs = sorted(_all(s), key=lambda e: (e["date"], KIND_ORDER[e["kind"]], e.get("seq", 0), e["id"]))
     flags = []
     if fb == "undecided":
@@ -518,7 +688,7 @@ def _finalize(s, home, today, corr, applied, near_km):
     if _near_unlisted(s, home, near_km):
         flags.append("is this place home")
     per = home.on(fd)[0][0]
-    visited = _places_visited(s)
+    visited = _places_visited(s, home if s.get("placed") else None)
     return {
         "key": recs[0]["id"], "first_date": _iso(fd), "first_basis": fb, "first_rule": fr,
         "last_date": _iso(ld), "last_basis": lb, "last_rule": lr, "first_by": fby, "last_by": lby,

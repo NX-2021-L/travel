@@ -50,6 +50,7 @@ def test_fields_match_travels_per_kind_checks():
         assert "record_ids" in fields
         assert ("date" in fields) == (kind in ("returned", "left"))
         assert ({"first_date", "last_date"} <= set(fields)) == (kind == "confirmed")
+        assert ("trip_key" in fields) == (kind == contract.ADD_TO_TRIP)
 
 
 def test_the_panel_offers_no_method_supersedes_or_question():

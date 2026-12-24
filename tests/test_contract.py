@@ -81,11 +81,12 @@ def test_record_kinds():
     assert {"city", "state", "country"} <= set(c.RECORD_KINDS["lodging"]["required"])
     assert c.RECORD_KINDS["correction"]["fields"] == [
         "kind", "date", "record_ids", "reason", "author", "session", "question_id", "status",
-        "created_at", "retired_at", "retired_by", "first_date", "last_date", "method", "supersedes"]
+        "created_at", "retired_at", "retired_by", "first_date", "last_date", "method", "supersedes",
+        "trip_key", "trip_anchor"]
     for k, spec in c.RECORD_KINDS.items():  # identity fields are immutable
         assert not set(spec["mutable"]) & set(spec["natural_key"]), k
     assert c.STATUSES == ("active", "cancelled") and c.CORRECTION_STATUSES == ("active", "retired")
-    assert c.CORRECTION_KINDS == ("returned", "left", "together", "leave_out", "confirmed") and c.DRIVE_MEANS == ("road",)
+    assert c.CORRECTION_KINDS == ("returned", "left", "together", "leave_out", "confirmed", c.ADD_TO_TRIP) and c.DRIVE_MEANS == ("road",)
 
 
 def test_place_identity_fields():

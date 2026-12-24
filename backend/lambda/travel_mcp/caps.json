@@ -1078,7 +1078,8 @@
               "left",
               "together",
               "leave_out",
-              "confirmed"
+              "confirmed",
+              "bring_in"
             ],
             "type": "string"
           },
@@ -1116,6 +1117,10 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "trip_key": {
+            "description": "kind bring_in only, and required: the key of the trip the records are added to",
+            "type": "string"
           }
         },
         "required": [
