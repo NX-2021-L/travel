@@ -373,7 +373,8 @@ def test_the_set_is_still_served_and_its_actions_keep_their_names(world, monkeyp
     assert set(rw._KINDS) == {"create", "retire", "undo"}
     assert {"record_trip_correction", "retire_trip_correction"} <= set(contract.TOOL_NAMES)
     kinds = [o["value"] for o in next(c for c in d["columns"] if c["id"] == "kind")["options"]]
-    assert kinds == ["returned", "left", "together", "leave_out", "confirmed", ADD]
+    assert kinds == ["returned", "left", "together", "leave_out", "confirmed", ADD, contract.OWN_TRIP]
+    assert contract.OWN_TRIP not in contract.CORRECTION_KINDS  # the door's alone: no tool offers it (FLY-TSK-102)
 
 
 def test_adding_through_the_door_stores_once_replays_and_undoes(world, monkeypatch):

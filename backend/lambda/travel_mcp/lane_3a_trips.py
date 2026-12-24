@@ -173,6 +173,16 @@ async def _compute(today=None, near_home_km=None):
     return result, today
 
 
+async def with_records(newer=()):
+    """FLY-TSK-102: (every travel record as stored, the engine's result over them), one read. `newer`: records just
+    written, taken as given, because a scan may trail the write."""
+    today = _today()
+    records, *rest = await _sources(today)
+    ids = {trip_engine._rid(r) for r in newer}
+    records = [r for r in records if trip_engine._rid(r) not in ids] + list(newer)
+    return records, _engine((records, *rest), today)
+
+
 async def look():
     """FLY-TSK-100: a function from corrections not stored to the trips as they would be with them, over one read of
     the sources. look()() is the trips as they are. Writes nothing. Raises _Refuse when the trips cannot be told."""

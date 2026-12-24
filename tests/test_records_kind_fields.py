@@ -30,7 +30,7 @@ def test_each_kind_serves_its_word_meaning_and_fields(monkeypatch):
     monkeypatch.setattr(rr, "SERVE_OPTION_FIELDS", True)
     cols = {c["id"]: c for c in rr.descriptors()[rr.CORRECTIONS]["columns"]}
     opts = {o["value"]: o for o in cols["kind"]["options"]}
-    assert list(opts) == list(contract.CORRECTION_KINDS)
+    assert list(opts) == list(contract.DOOR_CORRECTION_KINDS)
     assert opts["returned"] == {"value": "returned", "label": "returned",
                                 "description": "i came home on a date no record shows", "fields": ["date", "record_ids"]}
     assert opts["leave_out"]["label"] == "leave out" and opts["confirmed"]["fields"] == ["record_ids", "first_date", "last_date"]

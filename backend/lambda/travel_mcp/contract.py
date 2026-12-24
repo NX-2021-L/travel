@@ -118,6 +118,10 @@ DRIVE_MEANS = ("road",)  # rail, sea, other are later values
 TAKE_OUT = "leave_out"
 ADD_TO_TRIP = "bring_in"
 CORRECTION_KINDS = ("returned", "left", "together", TAKE_OUT, "confirmed", ADD_TO_TRIP)
+# A trip of its own, begun from one record that is in no trip (FLY-TSK-102). Kept out of CORRECTION_KINDS, which is what the
+# tools offer an agent: only a signed-in person, through the records door, can make one.
+OWN_TRIP = "new_trip"
+DOOR_CORRECTION_KINDS = CORRECTION_KINDS + (OWN_TRIP,)
 CONFIRMATION_METHODS = ("examined", "accepted_list")  # how io came to confirm a trip (kind confirmed)
 ARCS = ("detected", "proposed", "confirmed")  # a trip's arc, read from the records and the confirmations
 CORRECTION_STATUSES = ("active", "retired")

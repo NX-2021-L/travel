@@ -16,7 +16,7 @@ ENTRY POINT
                    optional `places` list ({place_id, area_id, lat, lon, radius_km}) is accepted.
     home_places    home_places records ({residence_uid, valid_from, valid_to, places, status}).
     corrections    correction records (kind one of contract.CORRECTION_KINDS, date, record_ids,
-                   status, author, question_id; contract.ADD_TO_TRIP also trip_key and trip_anchor).
+                   status, author, question_id; contract.ADD_TO_TRIP also trip_key and trip_anchor; or contract.OWN_TRIP).
     today          ISO date or date; required, because the engine never reads a clock.
     Raises NoHomeRecorded when home_periods is empty (the read's NO_HOME_RECORDED refusal).
 
@@ -41,6 +41,7 @@ Determinism: inputs are sorted by explicit keys, sets are never iterated unsorte
 """
 import datetime as _dt
 import math
+import re
 
 import contract
 
@@ -49,7 +50,8 @@ KIND_ORDER = {"flight": 0, "drive": 1, "lodging": 2, "car_rental": 3}
 STATE_ORDER = {"under way": 0, "upcoming": 1, "planned": 2, "past": 3}
 _ONE = _dt.timedelta(days=1)
 # Why an addition was not placed (_placement); the write path has one sentence for each (lane_2e_corrections.WHY_NOT).
-NOT_PLACED = ("no_trip", "not_live", "in_another_trip", "apart", "passes_home", "runs_into", "no_longer_a_trip", "outside")
+NOT_PLACED = ("no_trip", "not_live", "in_another_trip", "apart", "passes_home", "runs_into", "no_longer_a_trip", "outside",
+              "inside_another")
 
 
 class NoHomeRecorded(Exception):
@@ -93,14 +95,40 @@ def _rid(rec):
     return rid
 
 
+_CLOCK = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
+
+
+def clock_time(v):
+    """A stored local clock time, "HH:MM", or None. A time in `date_iso` is never read as one: it is marked UTC, and
+    nothing says it was meant as the airport's own clock."""
+    return v if isinstance(v, str) and _CLOCK.fullmatch(v) else None
+
+
+def drive_means(rec):
+    """How a drive was made, in the person's words when they gave them (FLY-TSK-102), else the stored vocabulary word."""
+    return rec.get("means_text") or rec.get("means") or None
+
+
+def _shown(rec, kind):
+    """What a trip read says about a record besides its dates and places: the record's own words, None when it has none."""
+    if kind == "flight":
+        return {"depart_time": clock_time(rec.get("depart_time")), "arrive_time": clock_time(rec.get("arrive_time")),
+                "airline": rec.get("airline") or None, "flight_number": rec.get("flight_number") or None, "via": None, "means": None}
+    if kind == "drive":
+        return {"depart_time": None, "arrive_time": None, "airline": None, "flight_number": None,
+                "via": list(rec.get("via") or []) or None, "means": drive_means(rec)}
+    fields = {"lodging": ("name", "city"), "car_rental": ("company", "pickup_place", "dropoff_place")}.get(kind, ())
+    return {f: rec.get(f) or None for f in fields}
+
+
 def _normalise(rec):
     """-> event dict, or None when the record cannot be read."""
     kind, rid = _kind_of(rec), _rid(rec)
-    ev = {"id": rid, "kind": kind}
+    ev = {"id": rid, "kind": kind, "shown": _shown(rec, kind)}
     try:
         if kind == "flight":
             o, t = rec.get("origin"), rec.get("dest")
-            ev.update(date=_d(rec.get("date_iso")), seq=rec.get("sequence") or 0, time=str(rec.get("depart_time") or ""),
+            ev.update(date=_d(rec.get("date_iso")), seq=rec.get("sequence") or 0, time=clock_time(rec.get("depart_time")) or "",
                       frm=_end(rec, "origin_place_id", "origin_area_id"), to=_end(rec, "dest_place_id", "dest_area_id"))
             # DOC-76D85C855CBE s5: a flight's place_id is `apt:` plus the existing origin / dest
             ev["frm"]["place_id"] = ev["frm"]["place_id"] or (f"apt:{o}" if o else None)
@@ -444,7 +472,8 @@ def compute_trips(records, home_periods, *, today, home_places=(), corrections=(
                              "detail": "left and arrived home on the same day"} for e in _all(s))
         else:
             kept.append(s)
-    not_placed = _place_additions(kept, live, excluded, home, corr, applied)
+    not_placed = _begin_trips(kept, live, excluded, home, corr, applied)
+    not_placed.update(_place_additions(kept, live, excluded, home, corr, applied))
     trips = [_finalize(s, home, today, corr, near_home_km) for s in kept]
     trips.sort(key=lambda t: (t["first_date"], t["key"]))
     _signals(trips)
@@ -509,13 +538,56 @@ def _said_when(c):
     return str(c.get("created_at")), str(c.get("correction_id"))
 
 
+_MEMBERSHIP = (contract.TAKE_OUT, contract.ADD_TO_TRIP, contract.OWN_TRIP)
+
+
+def _last_word(corr):
+    """record id -> the newest taking out, adding or trip of its own that names it: that one decides for the record."""
+    word = {}
+    for c in sorted((c for c in corr if c.get("kind") in _MEMBERSHIP), key=_said_when):
+        word.update((i, c) for i in (c.get("record_ids") or []))
+    return word
+
+
+def _begin_trips(stretches, live, excluded, home, corr, applied):
+    """Begin a trip from each record a person says is one (contract.OWN_TRIP), oldest first; changes `stretches` and
+    `excluded` in place. A record already in a trip needs none. -> like _place_additions, those that could not begin."""
+    word, refused = _last_word(corr), {}
+    for c in sorted((c for c in corr if c.get("kind") == contract.OWN_TRIP), key=_said_when):
+        ids = [i for i in sorted(set(c.get("record_ids") or [])) if word[i] is c]
+        held = {e["id"] for s in stretches for e in _all(s)}
+        if all(i in held for i in ids):  # a newer correction decides, or the records themselves now make the trip
+            applied.add(id(c))
+            continue
+        if any(i not in live for i in ids):
+            refused[id(c)] = {"code": "not_live", "record_ids": [i for i in ids if i not in live], "date": None}
+            continue
+        s = _own_stretch([live[i] for i in ids if i not in held], home, c)
+        span = _span(s, _bounds(s, home, corr))
+        over = next((o for o in (_span(o, _bounds(o, home, corr)) for o in stretches) if _cross(span, o)), None)
+        if over:
+            refused[id(c)] = {"code": "inside_another", "record_ids": ids, "date": _iso(over[0])}
+            continue
+        stretches.append(s)
+        excluded[:] = [x for x in excluded if x["record_id"] not in ids]
+        applied.add(id(c))
+    return refused
+
+
+def _own_stretch(evs, home, c):
+    moves = _order_day([e for e in evs if "frm" in e])
+    s = {"movs": moves, "lodging": [e for e in evs if e["kind"] == "lodging"], "rentals": [e for e in evs if e["kind"] == "car_rental"],
+         "start_rec": bool(moves) and _home_ends(moves[0], home)[0] is not None,
+         "end_rec": bool(moves) and _home_ends(moves[-1], home)[1] is not None,
+         "lo": None, "hi": None, "uid": None, "end_rule": None, "joined": [c], "own": True}
+    s["first_ev"], s["last_ev"] = _evidence(s)
+    return s
+
+
 def _place_additions(stretches, live, excluded, home, corr, applied):
     """Place each addition, oldest first, in the stretch holding its anchor; changes `stretches` and `excluded` in place.
     -> {id(correction): {code, record_ids, date}} for those that could not be placed."""
-    word = {}  # record id -> the newest taking out or adding that names it
-    for c in sorted((c for c in corr if c.get("kind") in (contract.TAKE_OUT, contract.ADD_TO_TRIP)), key=_said_when):
-        word.update((i, c) for i in (c.get("record_ids") or []))
-    refused = {}
+    word, refused = _last_word(corr), {}
     for c in sorted((c for c in corr if c.get("kind") == contract.ADD_TO_TRIP), key=_said_when):
         ids = sorted(i for i in set(c.get("record_ids") or []) if word[i] is c)
         if not ids:  # a newer correction decides for every record it names: overruled, not at fault
@@ -665,7 +737,8 @@ def _bounds(s, home, corr):
             continue
         mine.append(c)
     return {"fd": fd, "fb": fb, "fr": fr, "fby": fby, "ld": ld, "lb": lb, "lr": lr, "lby": lby, "corrections": mine,
-            "day_out": fb != "undecided" and lb != "undecided" and fd == ld}  # a day out and back is no trip
+            # a day out and back is no trip, unless a person said it is one
+            "day_out": not s.get("own") and fb != "undecided" and lb != "undecided" and fd == ld}
 
 
 def _finalize(s, home, today, corr, near_km):
@@ -697,11 +770,11 @@ def _finalize(s, home, today, corr, near_km):
         "first_evidence_date": _iso(s["first_ev"]), "last_evidence_date": _iso(s["last_ev"]),
         "places_visited": visited, "place": _place_label(s, visited),
         "legs": [{"record_id": m["id"], "kind": m["kind"], "date": _iso(m["date"]),
-                  "from": m["frm"]["place_id"] or m["frm"]["area_id"], "to": m["to"]["place_id"] or m["to"]["area_id"]}
+                  "from": m["frm"]["place_id"] or m["frm"]["area_id"], "to": m["to"]["place_id"] or m["to"]["area_id"], **m["shown"]}
                  for m in s["movs"]],
-        "stays": [{"record_id": p["id"], "first_night": _iso(p["start"]), "checkout": _iso(p["checkout"])}
+        "stays": [{"record_id": p["id"], "first_night": _iso(p["start"]), "checkout": _iso(p["checkout"]), **p["shown"]}
                   for p in sorted(s["lodging"], key=lambda e: (e["start"], e["id"]))],
-        "rentals": [{"record_id": p["id"], "pickup_date": _iso(p["start"]), "dropoff_date": _iso(p["checkout"])}
+        "rentals": [{"record_id": p["id"], "pickup_date": _iso(p["start"]), "dropoff_date": _iso(p["checkout"]), **p["shown"]}
                     for p in sorted(s["rentals"], key=lambda e: (e["start"], e["id"]))],
         "state": _state(fd, lb, ld, s, today), "flags": flags, "signals": [],
         "residence_period": {k: per["src"].get(k) for k in

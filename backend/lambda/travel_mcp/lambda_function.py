@@ -278,9 +278,18 @@ IMMUTABLE_FIELDS = {
 # Tool result helpers
 # ---------------------------------------------------------------------------
 
+def _without_history(obj):
+    """A record as a tool answers it: never the history of the records door's writes on it (FLY-TSK-102)."""
+    if isinstance(obj, dict):
+        return {k: _without_history(v) for k, v in obj.items() if k != _records_routes.records_travel.HISTORY}
+    if isinstance(obj, list):
+        return [_without_history(i) for i in obj]
+    return obj
+
+
 def _success(data: Any) -> list:
     return [TextContent(type="text", text=json.dumps(
-        {"success": True, "result": _decimal_to_native(data)}, indent=2, default=str
+        {"success": True, "result": _without_history(_decimal_to_native(data))}, indent=2, default=str
     ))]
 
 
@@ -642,9 +651,8 @@ async def _cancel_flight(args: dict) -> list:
     return _success(response["Attributes"])
 
 
-async def _create_flight(args: dict) -> list:
-    """Create a new flight record."""
-    args, dry_run, idem_key = _split_control(args)
+def _flight_item(args: dict) -> tuple:
+    """(the whole new flight record, None), or (None, the refusal). Writes nothing."""
     # Enforce required fields
     date_str = args.get("date")
     origin = args.get("origin")
@@ -658,7 +666,7 @@ async def _create_flight(args: dict) -> list:
     if not dest:
         missing.append("dest")
     if missing:
-        return _error("missing_param", f"Required field(s) missing: {', '.join(missing)}")
+        return None, _error("missing_param", f"Required field(s) missing: {', '.join(missing)}")
 
     # Parse and validate date
     try:
@@ -666,7 +674,7 @@ async def _create_flight(args: dict) -> list:
         date_iso = dt.strftime("%Y-%m-%dT%H:%M:%SZ")
         date_yyyy_mm = dt.strftime("%Y-%m")
     except (ValueError, AttributeError):
-        return _error("invalid_date", f"Invalid date format: {date_str}. Use ISO 8601 (e.g. 2025-06-15).")
+        return None, _error("invalid_date", f"Invalid date format: {date_str}. Use ISO 8601 (e.g. 2025-06-15).")
 
     # Deterministic flight_id (row_index=0 for manually created records)
     seq = str(args.get("sequence", "0")) if args.get("sequence") is not None else "0"
@@ -703,6 +711,16 @@ async def _create_flight(args: dict) -> list:
                 item[field] = bool(val)
             else:
                 item[field] = str(val)
+    return item, None
+
+
+async def _create_flight(args: dict) -> list:
+    """Create a new flight record."""
+    args, dry_run, idem_key = _split_control(args)
+    item, refused = _flight_item(args)
+    if refused:
+        return refused
+    flight_id, date_iso, origin, dest = item["flight_id"], item["date_iso"], item["origin"], item["dest"]
 
     table = _get_table()
 

@@ -199,9 +199,13 @@ def _clean_ids(raw):
 
 def _validate(args):
     kind = args.get("kind")
-    if kind not in contract.CORRECTION_KINDS:
-        raise _Fail("invalid", f"kind must be one of {', '.join(contract.CORRECTION_KINDS)}", "kind")
+    # contract.OWN_TRIP is a person's to say: only the records door, which admits people alone, offers it (FLY-TSK-102)
+    kinds = contract.DOOR_CORRECTION_KINDS if _WRITE_CONTEXT.get("door") == "human" else contract.CORRECTION_KINDS
+    if kind not in kinds:
+        raise _Fail("invalid", f"kind must be one of {', '.join(kinds)}", "kind")
     ids = _clean_ids(args.get("record_ids"))
+    if kind == contract.OWN_TRIP and len(ids) != 1:
+        raise _Fail("invalid", "A new trip begins from one record. Add the others to it afterwards.", "record_ids")
     when = args.get("date")
     if kind in ("returned", "left") and not when:
         raise _Fail("invalid", f"date is required for a '{kind}' correction", "date")
@@ -334,6 +338,7 @@ WHY_NOT = {
     "passes_home": "{what} cannot belong to the trip of {trip}: it leaves or reaches home on {date}, in the middle of the trip.",
     "runs_into": "{what} cannot belong to the trip of {trip}: the trip would then run into the one that begins {date}.",
     "no_longer_a_trip": "{what} cannot be added: the trip of {trip} would become a day out and back, which is no trip.",
+    "inside_another": "{what} cannot be a trip of its own: it falls inside the trip that begins {date}. Add it to that trip instead.",
     "outside": "{what} cannot belong to the trip of {trip}: a stored correction already sets where that trip begins or ends.",
 }
 
@@ -358,6 +363,19 @@ def _run_of(t):
 def _refuse_adding(why, trip, asked):
     text = WHY_NOT[why["code"]].format(what=_what(why["record_ids"], asked), trip=_run_of(trip), date=why.get("date"))
     raise _Fail("invalid", f"{text} Nothing was written.", "trip_key" if why["code"] == "no_trip" else "record_ids")
+
+
+def _refuse_beginning(why, asked):
+    text = WHY_NOT[why["code"]] if why["code"] == "inside_another" else \
+        "{what} cannot begin a trip: cancelled, or missing a date or place the trips are read from."
+    raise _Fail("invalid", f"{text.format(what=_what(why['record_ids'], asked), date=why.get('date'))} Nothing was written.", "record_ids")
+
+
+def _not_in_a_trip(item, trips):
+    trip = next((t for t in trips if set(item["record_ids"]) & set(t["record_ids"])), None)
+    if trip:
+        raise _Fail("invalid", f"{_what(item['record_ids'], item['record_ids'])} is already in the trip of {_run_of(trip)}. "
+                               "Take it out of that trip first. Nothing was written.", "record_ids")
 
 
 def _choose_trip(item, trips):
@@ -395,20 +413,25 @@ async def _membership(item, dry_run):
     """Check an adding against the trips, and work out what either gesture would do. -> (diff or None, warnings).
     An adding that cannot be checked is refused; a taking out never depends on the trips, so its preview only says so."""
     lane, adding = _lane_3a(), item["correction_kind"] == contract.ADD_TO_TRIP
-    if not adding and not (dry_run and item["correction_kind"] == contract.TAKE_OUT):
+    beginning = item["correction_kind"] == contract.OWN_TRIP
+    if not adding and not beginning and not (dry_run and item["correction_kind"] == contract.TAKE_OUT):
         return None, []
     try:
         trips_with = await lane.look()
         before = trips_with()
         trip = _choose_trip(item, before["trips"]) if adding else None
+        if beginning:
+            _not_in_a_trip(item, before["trips"])
         after = trips_with(_present(item))
     except lane._Refuse as exc:
-        if adding:
+        if adding or beginning:
             raise
         return None, [f"What this would do to the trips could not be worked out: {exc.message}"]
-    if adding:
+    if adding or beginning:
         why = next((c["not_placed"] for c in after["unapplied_corrections"]
                     if c.get("correction_id") == item["record_id"] and c.get("not_placed")), None)
+        if why and beginning:
+            _refuse_beginning(why, item["record_ids"])
         if why:
             _refuse_adding(why, trip, item["record_ids"])
     return _effect(before, after, item["record_ids"])
@@ -436,7 +459,7 @@ async def record_trip_correction(arguments):
         check_record_ids_exist(ids, table)  # unknown ids are refused, dry run included
         check_supersedes_exist(args, table)
         item = _build_item(args, kind, when, ids)
-        held = None if dry_run or kind != contract.ADD_TO_TRIP else _held_replay(table, item)
+        held = None if dry_run or kind not in (contract.ADD_TO_TRIP, contract.OWN_TRIP) else _held_replay(table, item)
         if held:
             return lf._success(_present(held))
         try:
