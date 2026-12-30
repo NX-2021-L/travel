@@ -540,3 +540,21 @@ def test_the_trips_page_read_refuses_what_the_sets_refuse():
     assert r["statusCode"] == 401
     status, _ = call("POST", "/records/trips-page", {})
     assert status == 405
+
+
+def test_a_stay_needs_a_state_only_where_the_country_uses_one():
+    """FLY-TSK-108: new, replaced and tool-made stays share the rule; a stay with no state reaches a trip."""
+    abroad = {k: v for k, v in STAY.items() if k != "state"}
+    for country in ("US", "U.S.A.", "united states", "Canada", "au"):
+        status, rc = intent("create", patch={**abroad, "country": country})
+        assert status == 422 and rc["problems"][0]["field"] == "state", country
+        out = run("create_lodging", **{**{k: v for k, v in abroad.items() if k != "kind"}, "country": country})
+        assert out["success"] is False and "state" in out["error"], country
+    tool = {k: v for k, v in abroad.items() if k != "kind"}
+    made_by_tool = run("create_lodging", **{**tool, "name": "Fixture Lodge", "first_night": "2024-09-01", "last_night": "2024-09-02"})
+    assert made_by_tool.get("success") is not False, made_by_tool
+    rid = made(**abroad)["key"]
+    assert rid in {r for t in trips() for r in t["record_ids"]}
+    assert not rows()[rid]["values"].get("state")
+    status, rc = intent("create", patch={"replaces": rid, "country": "US"})
+    assert status == 422 and rc["problems"][0]["field"] == "state"

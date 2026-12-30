@@ -6,7 +6,7 @@ Items live in the records table named by RECORDS_TABLE_NAME: pk = <kind>#<hash16
 * dry_run follows the flight tools' convention: lambda_function._split_control / _resolved_call, zero writes.
 * duplicates: put_item with ConditionExpression attribute_not_exists(pk) (race-safe, no read-then-write).
 * cancel is soft (status = "cancelled"). Nothing in this module deletes an item.
-* a lodging stay needs city, state and country; drives and rentals have their own required fields.
+* a lodging stay needs city and country, and state where the country is in contract.STATE_COUNTRIES; drives and rentals have their own required fields.
 * listing is a Scan filtered on `kind`; the table has no kind index by design.
 """
 import base64
@@ -167,13 +167,17 @@ def _validate_create(kind, args):
     unknown = sorted(set(args) - allowed)
     if unknown:
         raise _Refuse("invalid", f"unknown field(s) for {kind}: {', '.join(unknown)}")
-    # A stay is refused without city, state and country (A-6); drives and rentals require only their own fields.
-    missing = [f for f in spec["required"] if _blank(args.get(f))]
+    # A stay is refused without city and country (A-6), and without state where the country's addresses use one
+    # (FLY-TSK-108); drives and rentals require only their own fields.
+    required = list(spec["required"])
+    if kind == "lodging" and contract.state_required(args.get("country")):
+        required.insert(required.index("country"), "state")
+    missing = [f for f in required if _blank(args.get(f))]
     if missing:
-        raise _Refuse("invalid", f"{kind} requires {', '.join(spec['required'])}; missing or empty: {', '.join(missing)}")
+        raise _Refuse("invalid", f"{kind} requires {', '.join(required)}; missing or empty: {', '.join(missing)}")
     item = {}
     for f, v in args.items():
-        if v is None or f in ("session", "status"):
+        if v is None or f in ("session", "status") or (f == "state" and _blank(v)):
             continue
         if f in _DATE_FIELDS[kind]:
             item[f] = _iso_date(f, v)
@@ -201,7 +205,7 @@ def _validate_create(kind, args):
     _check_order(kind, item)
     flags = []
     if kind == "lodging":
-        _end(item, args, "place_id", "area_id", _slug(f"{item['city']} {item['state']} {item['country']}"), flags)
+        _end(item, args, "place_id", "area_id", _slug(f"{item['city']} {item.get('state', '')} {item['country']}"), flags)
     elif kind == "car_rental":
         _end(item, args, "pickup_place_id", "pickup_area_id", _slug(item["pickup_place"]), flags)
         if item.get("dropoff_place") or args.get("return_place_id"):

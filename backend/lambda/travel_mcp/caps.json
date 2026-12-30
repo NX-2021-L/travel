@@ -361,14 +361,13 @@
             "type": "string"
           },
           "state": {
-            "description": "State or region",
+            "description": "State or region; required for a stay in the United States, Canada or Australia",
             "type": "string"
           }
         },
         "required": [
           "name",
           "city",
-          "state",
           "country",
           "first_night",
           "last_night"
