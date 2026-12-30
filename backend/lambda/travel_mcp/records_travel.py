@@ -56,7 +56,8 @@ EDITABLE = {FLIGHT: CLOCK + ("airline", "flight_number", "booked_class", "confir
             "car_rental": ("dropoff_place", "dropoff_date"),
             "drive": ("via", "means")}
 CREATE_ONLY = {FLIGHT: ("sequence",), "lodging": (), "car_rental": ("confirmation_code",), "drive": ("sequence",)}
-REQUIRED = {k: IDENTITY[k] + (("last_night",) if k == "lodging" else ()) for k in KINDS}
+# state is part of what a stay is, but needed only where contract.state_required says so
+REQUIRED = {k: tuple(f for f in IDENTITY[k] if f != "state") + (("last_night",) if k == "lodging" else ()) for k in KINDS}
 KEPT = {"last_night", "means"}  # can be changed, never emptied
 FIELDS = {k: IDENTITY[k] + EDITABLE[k] + CREATE_ONLY[k] for k in KINDS}
 # Carried by a replacement besides the fields above, unless the words they describe changed (then the place is worked out
@@ -487,7 +488,8 @@ def _create(intent, caller, key):
     all_ = {**(_carried(kind, old, patch) if old else {}), **given}
     for f in emptied:
         all_.pop(f, None)
-    missing = next((f for f in REQUIRED[kind] if not all_.get(f)), None)
+    needs_state = kind == "lodging" and contract.state_required(all_.get("country"))
+    missing = next((f for f in REQUIRED[kind] + (("state",) if needs_state else ()) if not all_.get(f)), None)
     if missing:
         raise _bad(missing, f"A {KIND_LABELS[kind]} needs its {_LABELS.get(missing, missing.replace('_', ' '))}.")
     _in_order(all_)

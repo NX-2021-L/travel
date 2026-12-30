@@ -64,12 +64,23 @@ SK_CURRENT = "rec"
 STATUSES = ("active", "cancelled")
 
 _PLACE_PAIR = ("place_id", "area_id")
+# FLY-TSK-108: a stay needs its state only where the address uses one, by the country as typed (name or code).
+STATE_COUNTRIES = {"United States": ("us", "usa", "united states", "united states of america"),
+                   "Canada": ("ca", "can", "canada"),
+                   "Australia": ("au", "aus", "australia")}
+
+
+def state_required(country):
+    word = " ".join(str(country or "").replace(".", "").split()).casefold()
+    return any(word in names for names in STATE_COUNTRIES.values())
+
+
 RECORD_KINDS = {
     "lodging": {
         "natural_key": ["first_night", "name", "city", "state", "country"],
         "fields": ["name", "city", "state", "country", "address", "first_night", "last_night", "confirmation_code",
                    "status", "source", "place_id", "area_id", "place_label", "lat", "lon", "place_resolution"],
-        "required": ["name", "city", "state", "country", "first_night", "last_night"],
+        "required": ["name", "city", "country", "first_night", "last_night"],
         "mutable": ["last_night", "address", "confirmation_code", "source", "place_label", "lat", "lon"],
         "date_iso": "first_night", "index_area_id": "area_id", "place_ends": {"": _PLACE_PAIR},
     },
@@ -233,7 +244,7 @@ _SESSION = {"session": _S("Optional agent session id, recorded in the author sta
 _KINDS = ["lodging", "car_rental", "drive"]
 
 _LODGING = {
-    "name": _S("Property name"), "city": _S("City"), "state": _S("State or region"), "country": _S("Country"),
+    "name": _S("Property name"), "city": _S("City"), "state": _S("State or region; required for a stay in the United States, Canada or Australia"), "country": _S("Country"),
     "address": _S("Street address; stored as given, never parsed"),
     "first_night": _S("First night (ISO date); nights are inclusive"), "last_night": _S("Last night (ISO date)"),
     "confirmation_code": _S(), "source": _S("Where the record came from"),
