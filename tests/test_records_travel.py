@@ -518,3 +518,25 @@ def test_an_agent_cannot_begin_a_trip():
     finally:
         lf._PRINCIPAL.reset()
     assert out["error_envelope"]["field"] == "kind" and contract.OWN_TRIP not in out["error"]
+
+
+def test_the_trips_page_read_answers_each_set_as_its_own_route_does(world, monkeypatch):
+    """FLY-TSK-107: one request, one read of the sources, the same bytes as the three rows routes."""
+    reads = []
+    real = lane_3a_trips._records
+    monkeypatch.setattr(lane_3a_trips, "_records", lambda: reads.append(1) or real())
+    status, page = call("GET", "/records/trips-page")
+    assert status == 200, page
+    assert len(reads) == 1
+    for set_id in ("trips", "travel_records", "trip_corrections"):
+        status, alone = call("GET", f"/records/recordsets/{set_id}/rows")
+        assert status == 200
+        assert page[set_id] == alone, set_id
+    assert page["trips"]["rows"] and page["travel_records"]["rows"]
+
+
+def test_the_trips_page_read_refuses_what_the_sets_refuse():
+    r = rr.handle({"requestContext": {"http": {"method": "GET", "path": "/records/trips-page"}}, "headers": {}})
+    assert r["statusCode"] == 401
+    status, _ = call("POST", "/records/trips-page", {})
+    assert status == 405

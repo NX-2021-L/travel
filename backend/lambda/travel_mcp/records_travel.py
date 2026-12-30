@@ -196,7 +196,11 @@ def _vintage(rows):
 
 def rows(_query=None):
     """(rows, findings, vintage), newest first."""
-    records, result = asyncio.run(_lane_3a().with_records())
+    return rows_from(*asyncio.run(_lane_3a().with_records()))
+
+
+def rows_from(records, result):
+    """rows() over records and an engine result already read."""
     known, where = {_rid(r): r for r in records if _kind(r) in KINDS}, _where(result)
     out = sorted((_row(r, where) for r in known.values()), key=lambda r: (r["values"]["day"] or "", r["key"]), reverse=True)
     return out, [], _vintage(out)
