@@ -5,7 +5,7 @@
 
 Rows are the flights table and the lodging, car rental and drive records, with the trip each is in or why it is in none.
 A create may name `replaces`: the new record is made and the old one cancelled in one transaction, and one undo puts both
-back. Nothing is deleted: retire cancels, and an undo puts back what a write changed.
+back. With `if_version` it is a conflict, and stores nothing, when the old record changed since it was read. Nothing is deleted: retire cancels, and an undo puts back what a write changed.
 
 A person only: the door admits no other principal, and no tool, schema or permission rule names this set or the fields it
 adds (a flight's depart_time and arrive_time, a drive's means in words). The tools keep their own rules. The set is served
@@ -493,6 +493,8 @@ def _create(intent, caller, key):
     done = _replay(held, intent, caller, key)
     if done:
         return done
+    if old is not None and intent.get("if_version") is not None and str(intent["if_version"]) != version(old):
+        raise Refusal(409, "Conflict", "The record changed since it was read.", rows=_rows_of([old]), conflict=True)
     if old is not None and _rid(old) == _rid(new):
         raise _bad("replaces", f"Nothing that makes it this {KIND_LABELS[kind]} changes. Edit it instead.")
     if old is not None and old.get("status") == "cancelled":

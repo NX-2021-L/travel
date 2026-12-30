@@ -330,6 +330,19 @@ def test_a_replacement_that_changes_nothing_or_names_nothing_is_refused():
     assert rows()[old["key"]]["values"]["status"] == "active"
 
 
+def test_a_replacement_that_names_an_old_version_is_a_conflict_and_stores_nothing():
+    old = made(**DRIVE)
+    newer = amend(old, means="first")[1]["rows"][0]
+    patch = {"replaces": old["key"], "destination": "Sample City E"}
+    before = rows()
+    status, rc = intent("create", patch=patch, if_version=old["version"])
+    assert status == 409 and rc["status"] == "conflict" and rc["rows"][0]["version"] == newer["version"]
+    assert rows() == before
+    status, rc = intent("create", key="replace-once", patch=patch, if_version=newer["version"])
+    assert status == 200 and rc["rows"][0]["values"]["means"] == "first" and rc["rows"][1]["values"]["status"] == "cancelled"
+    assert intent("create", key="replace-once", patch=patch, if_version=newer["version"])[1]["rows"] == rc["rows"]  # a retry is the same write
+
+
 def test_a_failed_half_of_a_replacement_stores_neither(monkeypatch):
     old, real = made(**DRIVE), rt._commit
 
