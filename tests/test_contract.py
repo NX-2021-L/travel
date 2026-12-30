@@ -78,7 +78,9 @@ def test_record_kinds():
     assert c.RECORD_KINDS["car_rental"]["natural_key"] == ["pickup_date", "pickup_place", "company", "confirmation_code"]
     assert c.RECORD_KINDS["drive"]["natural_key"] == ["date", "origin", "destination", "sequence"]
     assert c.RECORD_KINDS["home_places"]["natural_key"] == ["residence_uid"]
-    assert {"city", "state", "country"} <= set(c.RECORD_KINDS["lodging"]["required"])
+    assert {"city", "country"} <= set(c.RECORD_KINDS["lodging"]["required"])
+    assert "state" not in c.RECORD_KINDS["lodging"]["required"]  # FLY-TSK-108: by country, contract.state_required
+    assert [k for k in ("US", "Canada", "Australia", "Sampleland", "", None) if c.state_required(k)] == ["US", "Canada", "Australia"]
     assert c.RECORD_KINDS["correction"]["fields"] == [
         "kind", "date", "record_ids", "reason", "author", "session", "question_id", "status",
         "created_at", "retired_at", "retired_by", "first_date", "last_date", "method", "supersedes",
