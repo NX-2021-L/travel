@@ -3,6 +3,7 @@
   GET  /records/recordsets
   GET  /records/recordsets/{id}/descriptor
   GET  /records/recordsets/{id}/rows       [?today=YYYY-MM-DD&near_home_km=N for trips] [?limit=N&cursor=...]
+  GET  /records/trips-page                  FLY-TSK-107: {trips, travel_records, trip_corrections}, each as its rows route
   GET  /records/recordsets/{id}/writes     the corrections' create and retire events (records_writes)
   POST /records/recordsets/trip_corrections/intents   create | retire | undo, through the two tool handlers only
 
@@ -40,6 +41,7 @@ import records_writes
 import trip_engine
 
 PREFIX = "/records"
+PAGE = "trips-page"  # not a record set: one read of the three the trips page needs
 JSON = "application/json"
 PROBLEM = "application/problem+json"
 
@@ -439,12 +441,20 @@ def _params(query):
 def _trips_rows(query):
     today, near = _params(query)
     result, used = asyncio.run(_lane()._compute(today, near))
+    return _trips_from(result, used, near)
+
+
+def _trips_from(result, used, near):
     trips = trip_engine.order_trips_for_listing(result["trips"])
     return [_trip_row(t) for t in trips], _findings(result), _vintage(TRIPS, used.isoformat(), near, [r for r in map(_trip_row, trips)])
 
 
 def _correction_rows(query):
-    rows = [_correction_row(c) for c in lane_2e_corrections.load_corrections(None, include_retired=True)]
+    return _corrections_from(lane_2e_corrections.load_corrections(None, include_retired=True))
+
+
+def _corrections_from(every):
+    rows = [_correction_row(c) for c in every]
     return rows, [], _vintage(CORRECTIONS, rows)
 
 
@@ -464,6 +474,10 @@ def _cursor(set_id, offset):
 
 def _rows_response(set_id, query):
     rows, findings, vintage = {TRIPS: _trips_rows, CORRECTIONS: _correction_rows, RECORDS: records_travel.rows}[set_id](query)
+    return _response(set_id, query, rows, findings, vintage)
+
+
+def _response(set_id, query, rows, findings, vintage):
     start = _cursor_offset(set_id, query["cursor"]) if query.get("cursor") else 0
     end = len(rows)
     if query.get("limit"):
@@ -474,6 +488,16 @@ def _rows_response(set_id, query):
         raise _Bad("The cursor is not valid for this set.", "cursor")
     return {"rows": rows[start:end], "vintage": vintage, "stale": None, "findings": findings,
             "next_cursor": _cursor(set_id, end) if end < len(rows) else None}
+
+
+def _page_response():
+    """FLY-TSK-107: the three sets the trips page reads, each as its own rows route answers with no query, over one
+    read of the sources."""
+    near = _params({})[1]
+    records, result, every, used = asyncio.run(_lane().page(near))
+    return {TRIPS: _response(TRIPS, {}, *_trips_from(result, used, near)),
+            RECORDS: _response(RECORDS, {}, *records_travel.rows_from(records, result)),
+            CORRECTIONS: _response(CORRECTIONS, {}, *_corrections_from(every))}
 
 
 # --------------------------------------------------------------------------- entry
@@ -518,6 +542,8 @@ def handle(event, environ=None):
     if method != "GET":
         return problem(405, "Method not allowed", extra={"allow": "GET, POST" if parts[-1:] == ["intents"] else "GET"})
     try:
+        if parts == [PAGE]:
+            return _resp(200, _page_response())
         if len(parts) == 3 and parts[0] == "recordsets" and parts[1] in sets and parts[2] == "writes":  # trips: an empty log
             return _resp(200, records_writes.writes(sys.modules[__name__], parts[1], claims))
         if parts == ["recordsets"]:

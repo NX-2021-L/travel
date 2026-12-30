@@ -208,6 +208,17 @@ async def _compute(today=None, near_home_km=None):
     return result, today
 
 
+async def page(near_home_km=None):
+    """FLY-TSK-107: (every travel record as stored, the engine's result with retired corrections listed on their trips,
+    every stored correction, the day it was told for), one read."""
+    today = _today()
+    sources = await _sources(today)
+    every = sources[3]
+    result = _engine(sources, today, near_home_km)
+    _attach_retired(result["trips"], [c for c in every if c["status"] != "active"])
+    return sources[0], result, every, today
+
+
 async def with_records(newer=()):
     """FLY-TSK-102: (every travel record as stored, the engine's result over them), one read. `newer`: records just
     written, taken as given, because a scan may trail the write."""
