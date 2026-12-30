@@ -21,6 +21,7 @@ last_rule) and the rule's text; a boundary set by a correction reads `recorded` 
 import asyncio
 import json
 import sys
+import time
 from datetime import date, datetime, timedelta, timezone
 
 from boto3.dynamodb.conditions import Attr
@@ -135,19 +136,53 @@ def _attach_retired(trips, retired):
                              for c in retired if ids & set(c["record_ids"])]
 
 
+def _made(make):
+    """A table object made on this thread, or None so that the read makes it again and raises what it always did."""
+    try:
+        return make()
+    except Exception:  # noqa: BLE001 - the read reports it
+        return None
+
+
+async def _timed(ms, name, awaitable):
+    began = time.perf_counter()
+    try:
+        return await awaitable
+    finally:
+        ms[name] = round((time.perf_counter() - began) * 1000)
+
+
 async def _sources(today):
-    """The four sources, read once: what the engine takes, and every stored correction, retired included."""
-    records = await asyncio.to_thread(_records)
+    """The four sources, read once: what the engine takes, and every stored correction, retired included.
+
+    The records come first, since they set the window finance is asked about. The other three do not need each other,
+    so they are read at once (FLY-TSK-105). One log line says how long each took and how many it held."""
+    ms = {}
+    began = time.perf_counter()
+    records = await _timed(ms, "records", asyncio.to_thread(_records))
     lo, hi = _window(records, today)
-    try:
-        read = await asyncio.to_thread(_read_home, lo, hi)
-    except home_service.HomeError as exc:
-        raise _Refuse(exc.code, exc.message, exc.code == "HOME_UNAVAILABLE")
-    places = await _home_places()
-    try:
-        every = await asyncio.to_thread(lane_2e_corrections.load_corrections, None, True)  # retired included
-    except lane_2e_corrections._Fail as exc:
-        raise _Refuse("missing", str(exc))
+    # boto3 does not make resources safely from two threads at once, so the tables are made here
+    _made(lane_2b_home._table)
+    table = _made(lane_2e_corrections._table)
+    read, places, every = await asyncio.gather(
+        _timed(ms, "finance", asyncio.to_thread(_read_home, lo, hi)),
+        _timed(ms, "places", asyncio.to_thread(asyncio.run, _home_places())),
+        _timed(ms, "corrections", asyncio.to_thread(lane_2e_corrections.load_corrections, table, True)),  # retired included
+        return_exceptions=True,
+    )
+    # the first failure in the order the sources are listed, as when they were read one after another
+    if isinstance(read, home_service.HomeError):
+        raise _Refuse(read.code, read.message, read.code == "HOME_UNAVAILABLE")
+    for got in (read, places):
+        if isinstance(got, BaseException):
+            raise got
+    if isinstance(every, lane_2e_corrections._Fail):
+        raise _Refuse("missing", str(every))
+    if isinstance(every, BaseException):
+        raise every
+    ms["all"] = round((time.perf_counter() - began) * 1000)
+    print(json.dumps({"trips_read_ms": ms, "counts": {"records": len(records), "corrections": len(every), "places": len(places)}}),
+          file=sys.stderr)
     return records, _periods(read), places, every
 
 
