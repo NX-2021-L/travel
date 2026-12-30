@@ -143,3 +143,21 @@ def test_deployed_code_that_builds_a_different_tool_list_is_refused(tmp_path):
     assert changed != src
     z = _zip(tmp_path / "a.zip", EXPECTED | SNAPSHOT_FILES, overrides={"contract.py": changed})
     assert any("caps.json" in e for e in vdp.generated_differences(z))
+
+
+def test_packaging_ships_bytecode_the_runtime_will_use(tmp_path):
+    """FLY-TSK-106: with the runtime's own python, each shipped module has a .pyc that needs no source time."""
+    m = re.search(r"# BEGIN compile-modules\n(.*?)# END compile-modules", DEPLOY, re.S)
+    assert m, "compile-modules markers missing from deploy.sh"
+    build = tmp_path / "build"
+    build.mkdir()
+    (build / "mod.py").write_text("X = 1\n")
+    runtime = "python%d.%d" % sys.version_info[:2]
+    (tmp_path / "python3").symlink_to(sys.executable)
+    script = (f'set -euo pipefail\nlog(){{ echo "$*"; }}\nPATH="{tmp_path}:$PATH"\nBUILD_DIR="{build}"\n'
+              f'RUNTIME="{runtime}"\n{m.group(1)}')
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    [pyc] = (build / "__pycache__").glob("mod.*.pyc")
+    assert pyc.read_bytes()[4:8] == b"\x01\x00\x00\x00"  # hash based, source not checked
+    assert "*.pyc" not in re.search(r"^zip -r .*$", DEPLOY, re.M).group(0)

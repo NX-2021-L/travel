@@ -67,9 +67,28 @@ done
 log "Packaged ${#SHIPPED_MODULES[@]} modules: ${SHIPPED_MODULES[*]}"
 # END package-modules
 
+# BEGIN compile-modules
+# FLY-TSK-106: ship the compiled modules. /var/task is read-only, so a package without them compiles every module
+# again on each cold start. unchecked-hash, because a zip does not keep file times exactly. Compiled only by the
+# runtime's own minor version: another one's .pyc would be ignored.
+if [ "$(python3 -c 'import sys; print("python%d.%d" % sys.version_info[:2])')" = "${RUNTIME}" ]; then
+  python3 -m compileall -q -f -j 0 --invalidation-mode unchecked-hash -s "${BUILD_DIR}" -p /var/task "${BUILD_DIR}" >/dev/null \
+    || log "some files did not compile; they ship as source"
+else
+  log "python3 is not ${RUNTIME}: the package ships source only"
+  find "${BUILD_DIR}" -name '*.pyc' -delete
+fi
+# END compile-modules
+
 # Create zip
 cd "${BUILD_DIR}"
-zip -r "${ZIP_FILE}" . -x '*.pyc' '__pycache__/*' --quiet
+rm -f "${ZIP_FILE}"
+zip -r "${ZIP_FILE}" . --quiet
+# Lambda takes a direct upload only under 50 MB: rather than fail the release, ship source only
+if [ "$(wc -c < "${ZIP_FILE}")" -ge 49000000 ]; then
+  log "compiled package is too large for a direct upload: shipping source only"
+  zip -d "${ZIP_FILE}" '*.pyc' --quiet
+fi
 log "Package size: $(du -h "${ZIP_FILE}" | cut -f1)"
 
 # N6F: a target that deploys through its stack (scripts/target_ops.py) wants the package and nothing else.
