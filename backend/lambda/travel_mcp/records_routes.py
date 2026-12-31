@@ -49,6 +49,7 @@ import trip_engine
 
 PREFIX = "/records"
 PAGE = "trips-page"  # not a record set: one read of the three the trips page needs
+HOME_CHECK = "home-check"  # POST: bring travel's copy of the home dates up to date (home_copy)
 JSON = "application/json"
 PROBLEM = "application/problem+json"
 
@@ -606,6 +607,12 @@ def handle(event, environ=None):
         except Exception as exc:  # noqa: BLE001 - a store outage: a problem, never a stack
             print(json.dumps({"records_write_error": type(exc).__name__}), file=sys.stderr)
             return problem(503, "Records unavailable", "The write could not be made.")
+    if method == "POST" and parts == [HOME_CHECK]:
+        try:
+            return _resp(200, _lane().check_home())
+        except Exception as exc:  # noqa: BLE001 - the page says nothing about a check that could not be made
+            print(json.dumps({"records_route_error": type(exc).__name__}), file=sys.stderr)
+            return _resp(200, {"checked": False, "changed": False})
     if method != "GET":
         return problem(405, "Method not allowed", extra={"allow": "GET, POST" if parts[-1:] == ["intents"] else "GET"})
     try:

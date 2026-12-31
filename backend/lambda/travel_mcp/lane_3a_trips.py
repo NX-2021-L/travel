@@ -28,6 +28,7 @@ from boto3.dynamodb.conditions import Attr
 from botocore.exceptions import BotoCoreError, ClientError
 
 import contract
+import home_copy
 import home_service
 import lane_2a_records
 import lane_2b_home
@@ -155,15 +156,22 @@ async def _timed(ms, name, awaitable):
         ms[name] = round((time.perf_counter() - began) * 1000)
 
 
-async def _sources(today):
+async def _sources(today, copy=False):
     """The four sources, read once: what the engine takes, and every stored correction, retired included.
 
     None waits for another (FLY-TSK-105; INT-PLN-044 for finance): finance is asked about every date there is, and its
-    answer is cut to the records' window once they are read. One log line says how long each took and how many it held."""
+    answer is cut to the records' window once they are read. One log line says how long each took and how many it held.
+
+    `copy`: take the home dates from travel's own copy when there is one (home_copy), and do not ask finance."""
     ms = {}
     began = time.perf_counter()
     # finance is the longest wait, so it is asked first. Its client has a session of its own (home_service).
-    finance = asyncio.ensure_future(_timed(ms, "finance", asyncio.to_thread(_read_home, *_ALL_DATES)))
+    held = _made(lane_2b_home._table) if copy else None
+    kept = await _timed(ms, "copy", asyncio.to_thread(home_copy.load, held, _ALL_DATES)) if held is not None else None
+    if kept is None:
+        finance = asyncio.ensure_future(_timed(ms, "finance", asyncio.to_thread(_read_home, *_ALL_DATES)))
+    else:
+        finance = asyncio.ensure_future(asyncio.sleep(0, kept))
     await asyncio.sleep(0)  # lets the task start, which hands its call to a thread at once
     # boto3 does not make resources safely from two threads at once, so the tables are made here
     _made(lambda: _lf()._get_table())
@@ -228,7 +236,7 @@ async def page(near_home_km=None, ms=None):
     today = _today()
     ms = {} if ms is None else ms
     began = time.perf_counter()
-    sources = await _sources(today)
+    sources = await _sources(today, copy=True)
     ms["read"] = round((time.perf_counter() - began) * 1000)
     began = time.perf_counter()
     every = sources[3]
@@ -236,6 +244,11 @@ async def page(near_home_km=None, ms=None):
     _attach_retired(result["trips"], [c for c in every if c["status"] != "active"])
     ms["engine"] = round((time.perf_counter() - began) * 1000)
     return sources[0], result, every, today
+
+
+def check_home():
+    """INT-PLN-044: bring travel's copy of the home dates up to date. Its answer holds no date."""
+    return home_copy.check(lane_2b_home._table(), lambda: _read_home(*_ALL_DATES))
 
 
 async def with_records(newer=()):
