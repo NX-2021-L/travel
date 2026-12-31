@@ -50,6 +50,8 @@ MONEY = ("base_fare", "extra_fees", "total_paid")
 FLIGHT_CLOCK = ("depart_time", "arrive_time")
 CLOCK = FLIGHT_CLOCK + STAY_CLOCK + CAR_CLOCK
 MEANS_MAX = 200
+# what the descriptor publishes for a clock field: the form trip_engine.clock_time takes
+CLOCK_PATTERN = f"^{trip_engine._CLOCK.pattern}$"
 
 # What makes a record the record it is: set on create only; to change it, replace the record.
 IDENTITY = {FLIGHT: ("date", "origin", "dest"),
@@ -101,6 +103,8 @@ def columns():
             c["options"] = options
         if hint:
             c["hint"] = hint
+        if id_ in CLOCK:
+            c["constraints"] = {"pattern": CLOCK_PATTERN}
         return c
 
     amendable = {f for k in KINDS for f in EDITABLE[k]}
