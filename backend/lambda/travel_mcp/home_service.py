@@ -94,6 +94,18 @@ class HomeRead:
                 return p
         return None
 
+    def narrowed(self, date_from: str, date_to: str) -> "HomeRead":
+        """This read, over a wider window, cut down to [date_from, date_to]: the answer asking finance for that window
+        gives, since finance returns every period that overlaps the window asked about. INT-PLN-044: finance can then
+        be asked before the window is known."""
+        w_from, w_to = date.fromisoformat(date_from), date.fromisoformat(date_to)
+        periods = tuple(p for p in self.periods
+                        if p.effective_from <= w_to and (p.effective_to is None or p.effective_to > w_from))
+        gaps = _uncovered(periods, w_from, w_to)
+        if gaps == [(w_from, w_to)]:
+            _none_covering(periods)
+        return HomeRead((w_from, w_to), periods, tuple(gaps), (NOT_RECORDED_FLAG,) if gaps else ())
+
 
 # --------------------------------------------------------------------------- configuration
 
@@ -218,6 +230,11 @@ def _uncovered(periods, w_from: date, w_to: date) -> list:
     return spans
 
 
+def _none_covering(periods):
+    reason = "no residence period recorded" if not periods else "no recorded residence period covers these dates"
+    raise HomeError("NO_HOME_RECORDED", reason, cause="none_covering")
+
+
 # --------------------------------------------------------------------------- entry point
 
 def read_home(date_from: str, date_to: str, *, invoker: Optional[Callable] = None,
@@ -242,7 +259,6 @@ def read_home(date_from: str, date_to: str, *, invoker: Optional[Callable] = Non
     periods = tuple(sorted((_parse_period(p) for p in plist), key=lambda p: p.effective_from))
     gaps = _uncovered(periods, w_from, w_to)
     if gaps == [(w_from, w_to)]:
-        reason = "no residence period recorded" if not periods else "no recorded residence period covers these dates"
-        raise HomeError("NO_HOME_RECORDED", reason, cause="none_covering")
+        _none_covering(periods)
     flags = (NOT_RECORDED_FLAG,) if gaps else ()
     return HomeRead((w_from, w_to), periods, tuple(gaps), flags)
