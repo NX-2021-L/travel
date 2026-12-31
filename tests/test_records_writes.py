@@ -328,3 +328,61 @@ def test_no_writes_entry_carries_an_identifier_as_its_principal(world):
     assert {e["principal"] for e in log} == {"you", "agent"}
     assert not {e["principal"] for e in log} & {SUB, "fixture-agent-principal", "s"}
     assert {rw.principal_word(d) for d in ("human", "agent", "service")} == {"you", "agent", "scheduler"}
+
+
+# --- INT-PLN-044: the preview of a move
+
+
+def rows_of(set_id, qs=""):
+    path = f"/records/recordsets/{set_id}/rows"
+    ev = {"rawPath": path, "rawQueryString": qs, "headers": {"Authorization": f"Bearer {fx.token(sub=SUB)}"},
+          "requestContext": {"http": {"method": "GET", "path": path}}}
+    r = rr.handle(ev)
+    return r["statusCode"], json.loads(r["body"])
+
+
+def held(world):
+    return world.Table(RECORDS_TABLE).scan()["Items"]
+
+
+@pytest.fixture
+def loose(world, monkeypatch):
+    """A record taken out of its trip, so it is in none, and the engine run over one source for reads and previews."""
+
+    async def sources(today):
+        return fx.RECORDS, [fx.HOME], [], lane.load_corrections(None, include_retired=True)
+
+    async def compute(today=None, near_home_km=None):
+        used = today or lane_3a_trips._today()
+        return lane_3a_trips._engine(await sources(used), used), used
+
+    monkeypatch.setattr(lane_3a_trips, "_sources", sources)
+    monkeypatch.setattr(lane_3a_trips, "_compute", compute)
+    status, body = call("POST", "/records/recordsets/trip_corrections/intents", key="fixture-key-out",
+                        body={"kind": "create", "patch": {"kind": "leave_out", "record_ids": ["F-BACK2"]}, "reason": "not this trip"})
+    assert status == 200, body
+    assert "F-BACK2" in [x["record_id"] for x in asyncio.run(compute())[0]["excluded"]]
+    return "F-BACK2"
+
+
+def test_a_preview_writes_no_row_and_its_after_is_what_the_move_then_makes(world, loose):
+    before = held(world)
+    status, body = rows_of("trip_corrections", f"preview=new_trip&record_ids={loose}")
+    assert status == 200 and body["rows"] == [] and held(world) == before, body
+    diff = {d["pointer"]: d for d in body["preview"]["diff"]}
+    assert diff["/in_no_trip"] == {"pointer": "/in_no_trip", "before": [loose], "after": []}
+    [would] = [t for t in diff["/trips"]["after"] if loose in t["record_ids"]]
+    status, body = call("POST", "/records/recordsets/trip_corrections/intents",
+                        {"kind": "create", "patch": {"kind": "new_trip", "record_ids": [loose]}, "reason": "a trip of its own"})
+    assert status == 200 and len(held(world)) == len(before) + 1, body
+    [trip] = [t for t in asyncio.run(lane_3a_trips._compute())[0]["trips"] if loose in t["record_ids"]]
+    assert {k: trip[k] for k in would} == would
+
+
+def test_a_preview_needs_the_same_sign_in_and_refuses_what_the_tool_refuses(world):
+    path = "/records/recordsets/trip_corrections/rows"
+    ev = {"rawPath": path, "rawQueryString": "preview=new_trip&record_ids=x", "headers": {},
+          "requestContext": {"http": {"method": "GET", "path": path}}}
+    assert rr.handle(ev)["statusCode"] == 401
+    status, body = rows_of("trip_corrections", "preview=new_trip&record_ids=no-such-record")
+    assert status in (404, 422) and "preview" not in body and held(world) == []

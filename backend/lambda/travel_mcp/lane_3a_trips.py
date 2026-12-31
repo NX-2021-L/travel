@@ -266,7 +266,7 @@ def _iso(field, v):
 
 # What only the records door's trips rows say of a record (FLY-TSK-102). A stay can be a friend's home, and giving an agent
 # more than it had is io's decision, so a tool's trip leaves these out.
-DOOR_ONLY = {"legs": ("depart_time", "arrive_time", "airline", "flight_number", "via", "means"), "stays": ("name", "city"),
+DOOR_ONLY = {"legs": ("depart_time", "arrive_time", "arrive_date", "airline", "flight_number", "via", "means"), "stays": ("name", "city"),
              "rentals": ("company", "pickup_place", "dropoff_place")}
 
 

@@ -196,6 +196,18 @@ def _undo(routes, intent, caller, key):
 _KINDS = {"create": _create, "retire": _retire, "undo": _undo}
 
 
+def preview(query, caller):
+    """What a create would change, as the tool's own dry run tells it: {diff, warnings}. Nothing is written."""
+    args = {k: query[k] for k in CREATE_FIELDS if query.get(k)}
+    args["kind"] = query["preview"]
+    args["record_ids"] = [i for i in query.get("record_ids", "").split(",") if i]
+    if args["kind"] == "confirmed":
+        args["method"] = DOOR_CONFIRMATION_METHOD
+    out = _call(corrections.record_trip_correction, {**args, "reason": "preview", "dry_run": True}, caller, door="human")
+    call = out["resolved_call"]
+    return {"diff": call.get("diff") or [], "warnings": call.get("warnings") or []}
+
+
 def _rejected(routes, exc, records=False):
     problem = {"type": f"about:blank#{exc.title.lower().replace(' ', '-')}", "title": exc.title, "status": exc.status,
                "detail": exc.detail}
