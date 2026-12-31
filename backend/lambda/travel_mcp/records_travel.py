@@ -483,6 +483,7 @@ def _new_record(kind, args, words, caller):
         item = lane._stamp_new(kind, fields, keyvals, args)  # stamps its author from the request's principal
     finally:
         lf._PRINCIPAL.reset(was)
+    item.update({f: words[f] for f in STAY_CLOCK + CAR_CLOCK if words.get(f)})
     if words.get("means"):
         _set(item, "means", words["means"])
     return item

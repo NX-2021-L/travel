@@ -203,6 +203,51 @@ def test_every_editable_field_of_a_flight_is_stored_cleared_and_undone():
     assert undo(cleared)[1]["rows"][0]["values"] == rc["rows"][0]["values"]
 
 
+@pytest.mark.parametrize("empty", ["", None])
+def test_an_empty_value_clears_a_stored_time(empty):
+    row = made(**{**STAY, "check_in_time": "15:00"})
+    assert row["values"]["check_in_time"] == "15:00"
+    status, rc = amend(row, check_in_time=empty)
+    assert status == 200 and "check_in_time" not in rc["rows"][0]["values"]
+    assert "check_in_time" not in rows()[row["key"]]["values"]
+
+
+def test_a_stored_time_stays_when_another_field_changes():
+    row = made(**{**STAY, "check_in_time": "15:00"})
+    status, rc = amend(row, last_night="2024-10-04")
+    assert status == 200 and rc["rows"][0]["values"]["check_in_time"] == "15:00"
+    assert rows()[row["key"]]["values"]["check_in_time"] == "15:00"
+
+
+STAY_TIMES = {"check_in_time": "15:00", "check_out_time": "11:00"}
+CAR_TIMES = {"pickup_time": "10:00", "dropoff_time": "18:30"}
+
+
+@pytest.mark.parametrize("new, times", [(STAY, STAY_TIMES), (CAR, CAR_TIMES)])
+def test_a_stay_or_car_created_with_times_holds_them_and_one_undo_cancels_it(new, times):
+    status, rc = intent("create", patch={**new, **times})
+    assert status == 200, rc
+    row = rc["rows"][0]
+    assert {f: rows()[row["key"]]["values"][f] for f in times} == times
+    status, back = undo(rc)
+    assert status == 200 and back["rows"][0]["values"]["status"] == "cancelled" and back["rows"][0]["retired"]
+
+
+@pytest.mark.parametrize("new, times", [(STAY, STAY_TIMES), (CAR, CAR_TIMES)])
+def test_a_stay_or_car_created_without_times_serves_none(new, times):
+    row = made(**new)
+    assert not set(times) & set(rows()[row["key"]]["values"])
+
+
+@pytest.mark.parametrize("new, times, change", [(STAY, STAY_TIMES, {"name": "Other Inn"}),
+                                                (CAR, CAR_TIMES, {"company": "Other Car Hire"})])
+def test_a_replacement_stores_the_times_it_gives(new, times, change):
+    old = made(**new)
+    row = made(replaces=old["key"], **change, **times)
+    assert row["key"] != old["key"]
+    assert {f: rows()[row["key"]]["values"][f] for f in times} == times
+
+
 def test_what_makes_a_record_itself_is_refused_with_a_way_on():
     row = made(**DRIVE)
     status, rc = amend(row, destination="Sample City E")
