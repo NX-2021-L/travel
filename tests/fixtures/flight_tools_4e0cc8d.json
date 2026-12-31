@@ -18,6 +18,14 @@
           "description": "Airline name (e.g. Alaska)",
           "type": "string"
         },
+        "arrive_date": {
+          "description": "Arrival date, YYYY-MM-DD; give it when it differs from the flight's date",
+          "type": "string"
+        },
+        "arrive_time": {
+          "description": "Arrival, local clock time at the destination airport, HH:MM 24 hours",
+          "type": "string"
+        },
         "base_fare": {
           "description": "Base fare amount",
           "type": "number"
@@ -36,6 +44,10 @@
         },
         "date": {
           "description": "Flight date (ISO 8601, e.g. 2025-06-15 or 2025-06-15T08:30:00Z)",
+          "type": "string"
+        },
+        "depart_time": {
+          "description": "Departure, local clock time at the origin airport, HH:MM 24 hours",
           "type": "string"
         },
         "dest": {
@@ -157,6 +169,14 @@
     },
     "update_flight": {
       "properties": {
+        "arrive_date": {
+          "description": "Arrival date, YYYY-MM-DD; give it when it differs from the flight's date",
+          "type": "string"
+        },
+        "arrive_time": {
+          "description": "Arrival, local clock time at the destination airport, HH:MM 24 hours",
+          "type": "string"
+        },
         "base_fare": {
           "type": "number"
         },
@@ -167,6 +187,10 @@
           "type": "string"
         },
         "cost_type": {
+          "type": "string"
+        },
+        "depart_time": {
+          "description": "Departure, local clock time at the origin airport, HH:MM 24 hours",
           "type": "string"
         },
         "extra_fees": {
@@ -243,6 +267,14 @@
             "description": "Airline name (e.g. Alaska)",
             "type": "string"
           },
+          "arrive_date": {
+            "description": "Arrival date, YYYY-MM-DD; give it when it differs from the flight's date",
+            "type": "string"
+          },
+          "arrive_time": {
+            "description": "Arrival, local clock time at the destination airport, HH:MM 24 hours",
+            "type": "string"
+          },
           "base_fare": {
             "description": "Base fare amount",
             "type": "number"
@@ -266,6 +298,10 @@
           },
           "date": {
             "description": "Flight date (ISO 8601, e.g. 2025-06-15 or 2025-06-15T08:30:00Z)",
+            "type": "string"
+          },
+          "depart_time": {
+            "description": "Departure, local clock time at the origin airport, HH:MM 24 hours",
             "type": "string"
           },
           "dest": {
@@ -435,6 +471,14 @@
       "description": "Update mutable booking fields on a flight record. Immutable fields (date, origin, dest, status) cannot be changed.",
       "inputSchema": {
         "properties": {
+          "arrive_date": {
+            "description": "Arrival date, YYYY-MM-DD; give it when it differs from the flight's date",
+            "type": "string"
+          },
+          "arrive_time": {
+            "description": "Arrival, local clock time at the destination airport, HH:MM 24 hours",
+            "type": "string"
+          },
           "base_fare": {
             "type": "number"
           },
@@ -445,6 +489,10 @@
             "type": "string"
           },
           "cost_type": {
+            "type": "string"
+          },
+          "depart_time": {
+            "description": "Departure, local clock time at the origin airport, HH:MM 24 hours",
             "type": "string"
           },
           "dry_run": {

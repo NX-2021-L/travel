@@ -404,11 +404,10 @@ def test_a_records_history_is_bounded():
 # ------------------------------------------------------------------ criterion 2: a person only
 def test_no_tool_gains_a_field_a_kind_or_the_history():
     caps = json.dumps(lf.build_caps())
-    for word in ("depart_time", "arrive_time", "means_text", contract.OWN_TRIP, rt.HISTORY):
+    for word in ("means_text", "check_in_time", "pickup_time", contract.OWN_TRIP, rt.HISTORY):
         assert word not in caps
     row = made(**DRIVE)
     amend(rows()["F-OUT1"], depart_time="07:40")
-    assert run("update_flight", flight_id="F-OUT1", depart_time="08:00")["error_envelope"]["code"] == "unknown_field"
     assert run("update_drive", drive_id=row["key"], means="my car")["error_envelope"]["code"] == "invalid"
     for out in (run("get_flight", flight_id="F-OUT1"), run("get_travel_record", record_id=row["key"]), run("search_travel_records"),
                 run("list_trips"), run("update_flight", flight_id="F-OUT1", flight_number="x") , run("cancel_drive", drive_id=row["key"])):
@@ -645,3 +644,31 @@ def test_a_flight_keeps_an_arrival_date_only_where_it_is_given(world):
     assert door_trip("F-OUT1")["legs"][0]["arrive_date"] == "2024-09-30"
     status, rc = amend(rows()["F-OUT1"], arrive_date="")
     assert status == 200 and "arrive_date" not in rc["rows"][0]["values"]
+
+
+# ------------------------------------------------------------------ the flight tools may save when a flight flies
+def _held(flight_id):
+    return rows()[flight_id]["values"]
+
+
+def test_flight_tools_save_times_and_arrival_date_and_answer_without_them():
+    made_one = run("create_flight", date="2025-03-01", origin="aaa", dest="bbb", depart_time="23:10", arrive_time="06:20",
+                   arrive_date="2025-03-02")
+    assert not {"depart_time", "arrive_time", "arrive_date"} & set(made_one)
+    v = _held(made_one["flight_id"])
+    assert (v["depart_time"], v["arrive_time"], v["arrive_date"]) == ("23:10", "06:20", "2025-03-02")
+    out = run("update_flight", flight_id=made_one["flight_id"], arrive_time="06:45")
+    assert not {"depart_time", "arrive_time", "arrive_date"} & set(out)
+    run("update_flight", flight_id=made_one["flight_id"], flight_number="SA1", depart_time=None)
+    v = _held(made_one["flight_id"])
+    assert (v["depart_time"], v["arrive_time"], v["arrive_date"]) == ("23:10", "06:45", "2025-03-02")
+
+
+@pytest.mark.parametrize("field,bad", [("depart_time", "7:40"), ("arrive_time", ""), ("arrive_date", "2025-02-27"),
+                                       ("arrive_date", "March 2")])
+def test_flight_tools_refuse_what_the_form_refuses(field, bad):
+    out = run("create_flight", date="2025-03-01", origin="AAA", dest="BBB", **{field: bad})
+    assert out["error_envelope"]["code"] == "invalid_value"
+    ok = run("create_flight", date="2025-03-01", origin="AAA", dest="BBB")
+    assert run("update_flight", flight_id=ok["flight_id"], **{field: bad})["error_envelope"]["code"] == "invalid_value"
+    assert _held(ok["flight_id"])[field] is None if field != "arrive_date" else not _held(ok["flight_id"]).get(field)
