@@ -492,7 +492,10 @@ def _cursor(set_id, offset):
 
 def _rows_response(set_id, query):
     rows, findings, vintage = {TRIPS: _trips_rows, CORRECTIONS: _correction_rows, RECORDS: records_travel.rows}[set_id](query)
-    return _response(set_id, query, rows, findings, vintage)
+    body = _response(set_id, query, rows, findings, vintage)
+    if set_id == RECORDS and query.get("trip") == "none":  # INT-PLN-044: how many of each kind, over every page
+        body["counts"] = {k: sum(r["values"]["kind"] == k for r in rows) for k in records_travel.KINDS}
+    return body
 
 
 def _response(set_id, query, rows, findings, vintage):

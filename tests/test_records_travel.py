@@ -582,6 +582,8 @@ def test_the_ranged_page_holds_the_window_and_one_trips_records():
     assert [r["values"]["day"] for r in mine] == sorted(r["values"]["day"] for r in mine)
     loose = get("/records/recordsets/travel_records/rows", trip="none")[1]["rows"]
     assert page["no_trip_count"] == len(loose) and all(r["values"]["trip_key"] is None for r in loose)
+    counted = get("/records/recordsets/travel_records/rows", trip="none", limit="1")[1]["counts"]
+    assert set(counted) == set(rt.KINDS) and sum(counted.values()) == len(loose)
     assert get("/records/recordsets/travel_records/rows", trip=all_trips[0]["key"])[1]["rows"] == mine
     assert get("/records/recordsets/trips/rows", key=all_trips[0]["key"])[1]["rows"] == all_trips[:1]
 
