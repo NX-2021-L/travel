@@ -36,13 +36,16 @@ SET = "travel_records"
 HISTORY = "door_history"  # the attribute of a record that holds its door writes, oldest first
 HISTORY_MAX = 25
 # Attributes only this door writes. No tool answers with one (lambda_function._success): what an agent is told is io's call.
-DOOR_ONLY = frozenset({HISTORY, "depart_time", "arrive_time", "means_text"})
+# INT-PLN-044: the clock times of a stay and a car, optional; a record that holds none is served without the field
+STAY_CLOCK, CAR_CLOCK = ("check_in_time", "check_out_time"), ("pickup_time", "dropoff_time")
+DOOR_ONLY = frozenset({HISTORY, "depart_time", "arrive_time", "means_text", *STAY_CLOCK, *CAR_CLOCK})
 REFRESHED = [SET, "trips"]
 CAPABILITIES = ["create", "amend", "retire"]
 FLIGHT = "flight"
 KINDS = (FLIGHT,) + tuple(lane.KINDS)
 MONEY = ("base_fare", "extra_fees", "total_paid")
-CLOCK = ("depart_time", "arrive_time")
+FLIGHT_CLOCK = ("depart_time", "arrive_time")
+CLOCK = FLIGHT_CLOCK + STAY_CLOCK + CAR_CLOCK
 MEANS_MAX = 200
 
 # What makes a record the record it is: set on create only; to change it, replace the record.
@@ -50,10 +53,10 @@ IDENTITY = {FLIGHT: ("date", "origin", "dest"),
             "lodging": ("name", "city", "state", "country", "first_night"),
             "car_rental": ("company", "pickup_place", "pickup_date"),
             "drive": ("date", "origin", "destination")}
-EDITABLE = {FLIGHT: CLOCK + ("airline", "flight_number", "booked_class", "confirmation_code", "trip_city", "cost_type") + MONEY
+EDITABLE = {FLIGHT: FLIGHT_CLOCK + ("airline", "flight_number", "booked_class", "confirmation_code", "trip_city", "cost_type") + MONEY
             + ("funding_source", "website"),
-            "lodging": ("last_night", "address", "confirmation_code", "place_label"),
-            "car_rental": ("dropoff_place", "dropoff_date"),
+            "lodging": ("last_night", "address", "confirmation_code", "place_label") + STAY_CLOCK,
+            "car_rental": ("dropoff_place", "dropoff_date") + CAR_CLOCK,
             "drive": ("via", "means")}
 CREATE_ONLY = {FLIGHT: ("sequence",), "lodging": (), "car_rental": ("confirmation_code",), "drive": ("sequence",)}
 # state is part of what a stay is, but needed only where contract.state_required says so
@@ -83,7 +86,8 @@ _TYPES = {"date": "date", "first_night": "date", "last_night": "date", "pickup_d
 _LABELS = {"origin": "from", "dest": "to", "destination": "to", "depart_time": "departs, local time",
            "arrive_time": "arrives, local time", "booked_class": "class", "confirmation_code": "confirmation",
            "funding_source": "paid with", "place_label": "place as booked", "dropoff_place": "drop-off place",
-           "dropoff_date": "drop-off date"}
+           "dropoff_date": "drop-off date", "check_in_time": "check-in, local time", "check_out_time": "check-out, local time",
+           "pickup_time": "pick-up, local time", "dropoff_time": "drop-off, local time"}
 _ORDER = list(dict.fromkeys(f for k in KINDS for f in FIELDS[k]))
 
 
@@ -162,7 +166,9 @@ def _stored(item):
     """What the record itself says, as served: the row's version is of this alone, not of the trips."""
     kind = _kind(item)
     return {"kind": kind, "status": item.get("status") or "active", "day": str(item.get(_DAY[kind]) or "")[:10] or None,
-            "what": _what(item), **{f: _held(item, f) for f in FIELDS[kind]}}
+            "what": _what(item),
+            # a stay or car time not held is left out, so that the version of a record without one stays what it was
+            **{f: v for f, v in ((f, _held(item, f)) for f in FIELDS[kind]) if v is not None or f not in STAY_CLOCK + CAR_CLOCK}}
 
 
 def version(item):
@@ -195,9 +201,24 @@ def _vintage(rows):
                                      sort_keys=True).encode()).hexdigest()[:16]
 
 
-def rows(_query=None):
-    """(rows, findings, vintage), newest first."""
-    return rows_from(*asyncio.run(_lane_3a().with_records()))
+def of_trip(rows_, ids):
+    """The rows of the records a trip names, in date order."""
+    return sorted((r for r in rows_ if r["key"] in ids), key=lambda r: (r["values"]["day"] or "", r["key"]))
+
+
+def rows(query=None):
+    """(rows, findings, vintage), newest first. ?trip=<key>: that trip's records, in date order. ?trip=none: the records
+    in no trip."""
+    records, result = asyncio.run(_lane_3a().with_records())
+    out, findings, vintage = rows_from(records, result)
+    wanted = (query or {}).get("trip")
+    if wanted is None:
+        return out, findings, vintage
+    if wanted == "none":
+        out = [r for r in out if r["values"]["trip_key"] is None]
+    else:
+        out = of_trip(out, next((set(t["record_ids"]) for t in result["trips"] if t["key"] == wanted), set()))
+    return out, findings, _vintage(out)
 
 
 def rows_from(records, result):
@@ -306,7 +327,8 @@ def _checked(kind, f, v):
     label = _LABELS.get(f, f.replace("_", " "))
     if f in CLOCK:
         if trip_engine.clock_time(v) is None:
-            raise _bad(f, "A clock time is HH:MM, 24 hours, in the airport's own time.")
+            raise _bad(f, "A clock time is HH:MM, 24 hours, in the airport's own time." if f in FLIGHT_CLOCK
+                       else "A clock time is HH:MM, 24 hours, local time.")
         return v
     if f in MONEY:
         if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v < 1e9:
