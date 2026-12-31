@@ -5,8 +5,8 @@ engine (trip_engine.compute_trips, lane 2D), in this order:
 
   1. records      flights (flights table), lodging / car rentals / drives (records table): every status,
                   cancelled included, because the engine excludes them with a stated disposition.
-  2. home         home_service.read_home (lane 2C), synchronous, so run in a thread. Its window is derived
-                  from the records, and it takes no home argument (objective O-4).
+  2. home         home_service.read_home (lane 2C), synchronous, so run in a thread. Its answer is cut to the
+                  window of the records, and it takes no home argument (objective O-4).
   3. home places  lane_2b_home.get_home_places.
   4. corrections  lane_2e_corrections.engine_corrections: active only, presented as the engine expects.
 
@@ -103,6 +103,9 @@ def _window(records, today):
     return min(days).isoformat(), max(days).isoformat()
 
 
+_ALL_DATES = ("1900-01-01", "2199-12-31")  # what finance is asked about before the records' own window is known
+
+
 def _periods(read):
     out = []
     for p in read.periods:
@@ -155,21 +158,29 @@ async def _timed(ms, name, awaitable):
 async def _sources(today):
     """The four sources, read once: what the engine takes, and every stored correction, retired included.
 
-    The records come first, since they set the window finance is asked about. The other three do not need each other,
-    so they are read at once (FLY-TSK-105). One log line says how long each took and how many it held."""
+    None waits for another (FLY-TSK-105; INT-PLN-044 for finance): finance is asked about every date there is, and its
+    answer is cut to the records' window once they are read. One log line says how long each took and how many it held."""
     ms = {}
     began = time.perf_counter()
-    records = await _timed(ms, "records", asyncio.to_thread(_records))
-    lo, hi = _window(records, today)
     # boto3 does not make resources safely from two threads at once, so the tables are made here
+    _made(lambda: _lf()._get_table())
+    _made(lambda: lane_2a_records._table())
     _made(lane_2b_home._table)
     table = _made(lane_2e_corrections._table)
-    read, places, every = await asyncio.gather(
-        _timed(ms, "finance", asyncio.to_thread(_read_home, lo, hi)),
+    records, read, places, every = await asyncio.gather(
+        _timed(ms, "records", asyncio.to_thread(_records)),
+        _timed(ms, "finance", asyncio.to_thread(_read_home, *_ALL_DATES)),
         _timed(ms, "places", asyncio.to_thread(asyncio.run, _home_places())),
         _timed(ms, "corrections", asyncio.to_thread(lane_2e_corrections.load_corrections, table, True)),  # retired included
         return_exceptions=True,
     )
+    if isinstance(records, BaseException):
+        raise records
+    if isinstance(read, home_service.HomeRead):
+        try:
+            read = read.narrowed(*_window(records, today))
+        except home_service.HomeError as exc:
+            read = exc
     # the first failure in the order the sources are listed, as when they were read one after another
     if isinstance(read, home_service.HomeError):
         raise _Refuse(read.code, read.message, read.code == "HOME_UNAVAILABLE")

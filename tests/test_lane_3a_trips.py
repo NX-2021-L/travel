@@ -268,11 +268,12 @@ def test_home_unavailable_surfaces_retryable_and_leaks_nothing(world, tool, args
     assert "secret-host" not in json.dumps(out) and TOKEN not in json.dumps(out)
 
 
-def test_home_is_asked_for_the_records_window_and_no_home_argument(world):
+def test_home_is_asked_for_every_date_and_no_home_argument(world):
+    # INT-PLN-044: asked before the records are read; the answer is then cut to their window (test_trips_read_overlap)
     round_trip(world, "a", "2026-03-01", "2026-03-04")
     call("list_trips", {})
-    w = world.finance.windows[0]
-    assert "2026-03-01" in json.dumps(w) and "2026-06-15" in json.dumps(w)
+    w = json.dumps(world.finance.windows[0])
+    assert all(day in w for day in lane._ALL_DATES) and "2026" not in w
 
 
 def test_registered_through_the_dispatcher_not_a_stub(world):
