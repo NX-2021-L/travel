@@ -1,0 +1,125 @@
+name: PR Commit Gate
+
+# Same gate as in NX-2021-L/io-kit and NX-2021-L/enceladus. Every pull request into main carries a
+# commit-complete-id (CCI-xxx) of the Enceladus checkout service. It proves that a tracker task was
+# checked out for the change and that its commit is recorded. The service also answers whether the
+# files of this head belong to the components of that task; in a repository that refuses, a change
+# outside them fails here, before the merge.
+#
+# A CCI comes from checkout.advance(target_status="committed", transition_evidence={commit_sha, owner, repo}).
+# github.pr.open writes it into the pull request body. The first CCI in the body is the one that is read.
+#
+# Needs the Actions secret COORDINATION_INTERNAL_API_KEY. Without it the check fails on purpose.
+# Keep the job name: rulesets match the check by the name "PR Commit Gate".
+
+on:
+  pull_request:
+    # Not on `edited`: the desk opens the pull request with the CCI in the body, and a new head runs the gate again.
+    types: [opened, synchronize, reopened]
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  commit-gate:
+    name: PR Commit Gate
+    runs-on: ubuntu-slim # curl and python3 only, about 4 seconds; a third of the price
+    timeout-minutes: 10
+
+    steps:
+      - name: Verify coordination secret is provisioned
+        env:
+          COORDINATION_INTERNAL_API_KEY: ${{ secrets.COORDINATION_INTERNAL_API_KEY }}
+        run: |
+          # Fail with a diagnosable message rather than a mysterious non-200
+          # from the checkout service when the secret is absent.
+          if [ -z "${COORDINATION_INTERNAL_API_KEY}" ]; then
+            echo "::error::COORDINATION_INTERNAL_API_KEY secret is not set for this repo."
+            echo "::error::Provision it as a repo-level (or org-shared) Actions secret — the PR Commit Gate cannot validate CCIs without it."
+            exit 1
+          fi
+
+      - name: Extract commit-complete-id from PR body
+        id: extract_cci
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          CCI_ID=$(echo "$PR_BODY" | grep -oE 'CCI-[0-9a-f]{32}' | head -1 || true)
+
+          if [ -z "$CCI_ID" ]; then
+            echo "::error::PR requires a commit-complete-id (CCI-xxx) from the checkout service."
+            echo "::error::To obtain one: advance the tracker task to 'committed' status with a commit SHA."
+            echo "::error::MCP: checkout.advance(target_status='committed', transition_evidence={commit_sha: '<sha>'})"
+            echo "::error::The CCI token is returned in the response. Include it anywhere in this PR body."
+            exit 1
+          fi
+
+          echo "Found commit-complete-id: $CCI_ID"
+          echo "cci_id=$CCI_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Validate commit-complete-id with checkout service
+        env:
+          CCI_ID: ${{ steps.extract_cci.outputs.cci_id }}
+          CHECKOUT_SERVICE_BASE: https://enceladus.jreese.net/api/v1/checkout
+          COORDINATION_INTERNAL_API_KEY: ${{ secrets.COORDINATION_INTERNAL_API_KEY }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          VALIDATE_URL="${CHECKOUT_SERVICE_BASE}/validate/commit-complete/${CCI_ID}"
+          echo "Validating: $VALIDATE_URL"
+
+          HTTP_RESPONSE=$(curl -s -w "\n%{http_code}" --get \
+            --data-urlencode "repo=${REPO}" --data-urlencode "head=${HEAD_SHA}" --data-urlencode "base=${BASE_REF}" \
+            -H "X-Coordination-Internal-Key: ${COORDINATION_INTERNAL_API_KEY}" \
+            -H "Accept: application/json" \
+            "$VALIDATE_URL")
+
+          HTTP_BODY=$(echo "$HTTP_RESPONSE" | head -n -1)
+          HTTP_CODE=$(echo "$HTTP_RESPONSE" | tail -n 1)
+
+          echo "Response (HTTP $HTTP_CODE): $HTTP_BODY"
+
+          if [ "$HTTP_CODE" = "200" ]; then
+            VALID=$(echo "$HTTP_BODY" | python3 -c "import sys,json; d=json.load(sys.stdin); print(str(d.get('valid',False)).lower())" 2>/dev/null || echo "false")
+            if [ "$VALID" = "true" ]; then
+              # ENC-TSK-U27-0F: the component scope verdict of this head. Only the server's enforce mode refuses.
+              # ENC-TSK-U28-0M: an answer whose verdict cannot be read does not say which mode it is, so it fails.
+              SCOPE=$(printf '%s' "$HTTP_BODY" | python3 -c "
+          import sys, json
+          s = json.load(sys.stdin).get('scope')
+          refuse = s['would_refuse']
+          if s['mode'] not in ('off', 'observe', 'enforce') or not isinstance(refuse, bool):
+              sys.exit(1)
+          print('ok' if not refuse else 'refuse' if s['mode'] == 'enforce' else 'notice')
+          print(' '.join(str(s.get('message') or '').split()).replace('%', '%25'))
+          " 2>/dev/null) || SCOPE="unreadable"
+              SCOPE_MESSAGE=$(printf '%s\n' "$SCOPE" | sed -n 2p)
+              case "$(printf '%s\n' "$SCOPE" | sed -n 1p)" in
+                ok) ;;
+                notice) echo "::notice::Component scope (observe, not refused): $SCOPE_MESSAGE" ;;
+                refuse) echo "::error::Component scope: $SCOPE_MESSAGE"; exit 1 ;;
+                *)
+                  echo "::error::Component scope: the checkout service's answer has no scope result this check can read."
+                  echo "::error::Run this check again. If it fails again, the scope check of the checkout service is at fault, not this pull request."
+                  exit 1 ;;
+              esac
+              TASK_ID=$(echo "$HTTP_BODY" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('task_id','unknown'))" 2>/dev/null || echo "unknown")
+              echo "commit-complete-id is valid. Associated task: $TASK_ID"
+              exit 0
+            else
+              REASON=$(echo "$HTTP_BODY" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('reason','unknown'))" 2>/dev/null || echo "unknown")
+              echo "::error::commit-complete-id $CCI_ID is not valid: $REASON"
+              exit 1
+            fi
+          elif [ "$HTTP_CODE" = "404" ]; then
+            echo "::error::commit-complete-id $CCI_ID not recognized by checkout service."
+            echo "::error::Ensure you used the CCI token returned from checkout.advance(target_status='committed')."
+            exit 1
+          else
+            echo "::error::Checkout service validation failed (HTTP $HTTP_CODE). Cannot verify commit-complete-id."
+            echo "::error::Response: $HTTP_BODY"
+            exit 1
+          fi
