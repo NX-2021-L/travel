@@ -38,7 +38,9 @@ HISTORY_MAX = 25
 # Attributes only this door writes. No tool answers with one (lambda_function._success): what an agent is told is io's call.
 # INT-PLN-044: the clock times of a stay and a car, optional; a record that holds none is served without the field
 STAY_CLOCK, CAR_CLOCK = ("check_in_time", "check_out_time"), ("pickup_time", "dropoff_time")
-DOOR_ONLY = frozenset({HISTORY, "depart_time", "arrive_time", "means_text", *STAY_CLOCK, *CAR_CLOCK})
+# a flight's arrival date, only where it may differ from the day it leaves; none held means the same day
+ARRIVE_DATE = "arrive_date"
+DOOR_ONLY = frozenset({HISTORY, "depart_time", "arrive_time", ARRIVE_DATE, "means_text", *STAY_CLOCK, *CAR_CLOCK})
 REFRESHED = [SET, "trips"]
 CAPABILITIES = ["create", "amend", "retire"]
 FLIGHT = "flight"
@@ -53,7 +55,7 @@ IDENTITY = {FLIGHT: ("date", "origin", "dest"),
             "lodging": ("name", "city", "state", "country", "first_night"),
             "car_rental": ("company", "pickup_place", "pickup_date"),
             "drive": ("date", "origin", "destination")}
-EDITABLE = {FLIGHT: FLIGHT_CLOCK + ("airline", "flight_number", "booked_class", "confirmation_code", "trip_city", "cost_type") + MONEY
+EDITABLE = {FLIGHT: FLIGHT_CLOCK + ("arrive_date",) + ("airline", "flight_number", "booked_class", "confirmation_code", "trip_city", "cost_type") + MONEY
             + ("funding_source", "website"),
             "lodging": ("last_night", "address", "confirmation_code", "place_label") + STAY_CLOCK,
             "car_rental": ("dropoff_place", "dropoff_date") + CAR_CLOCK,
@@ -82,9 +84,9 @@ if set(IN_NO_TRIP) != set(contract.DISPOSITIONS):
 
 # --------------------------------------------------------------------------- the descriptor
 _TYPES = {"date": "date", "first_night": "date", "last_night": "date", "pickup_date": "date", "dropoff_date": "date",
-          "via": "json", "sequence": "number", **{f: "number" for f in MONEY}}
+          "arrive_date": "date", "via": "json", "sequence": "number", **{f: "number" for f in MONEY}}
 _LABELS = {"origin": "from", "dest": "to", "destination": "to", "depart_time": "departs, local time",
-           "arrive_time": "arrives, local time", "booked_class": "class", "confirmation_code": "confirmation",
+           "arrive_time": "arrives, local time", "arrive_date": "arrives, date", "booked_class": "class", "confirmation_code": "confirmation",
            "funding_source": "paid with", "place_label": "place as booked", "dropoff_place": "drop-off place",
            "dropoff_date": "drop-off date", "check_in_time": "check-in, local time", "check_out_time": "check-out, local time",
            "pickup_time": "pick-up, local time", "dropoff_time": "drop-off, local time"}
@@ -167,8 +169,8 @@ def _stored(item):
     kind = _kind(item)
     return {"kind": kind, "status": item.get("status") or "active", "day": str(item.get(_DAY[kind]) or "")[:10] or None,
             "what": _what(item),
-            # a stay or car time not held is left out, so that the version of a record without one stays what it was
-            **{f: v for f, v in ((f, _held(item, f)) for f in FIELDS[kind]) if v is not None or f not in STAY_CLOCK + CAR_CLOCK}}
+            # a stay or car time, or an arrival date, not held is left out, so that the version of a record without one stays what it was
+            **{f: v for f, v in ((f, _held(item, f)) for f in FIELDS[kind]) if v is not None or f not in STAY_CLOCK + CAR_CLOCK + (ARRIVE_DATE,)}}
 
 
 def version(item):
@@ -362,6 +364,10 @@ def _checked(kind, f, v):
 
 
 def _in_order(item):
+    # a flight may land the day before it left, over the date line, and no earlier than that
+    left, lands = item.get("date_iso") or item.get("date"), item.get(ARRIVE_DATE)
+    if left and lands and date.fromisoformat(str(lands)[:10]) < date.fromisoformat(str(left)[:10]) - timedelta(days=1):
+        raise _bad(ARRIVE_DATE, "The arrival date must not be more than a day before the flight's date.")
     for a, b in (("first_night", "last_night"), ("pickup_date", "dropoff_date")):
         if item.get(a) and item.get(b) and str(item[b])[:10] < str(item[a])[:10]:
             raise _bad(b, f"The {_LABELS.get(b, b.replace('_', ' '))} must not be before the {a.replace('_', ' ')}.")
@@ -461,7 +467,7 @@ def _new_record(kind, args, words, caller):
         item, refused = lf._flight_item(args)
         if refused:
             raise _bad("patch", "The flight could not be made from these fields.")
-        item.update({f: words[f] for f in CLOCK if words.get(f)})
+        item.update({f: words[f] for f in CLOCK + (ARRIVE_DATE,) if words.get(f)})
         return item
     try:
         fields, keyvals = lane._validate_create(kind, args)
@@ -481,7 +487,7 @@ def _carried(kind, old, patch):
     """The fields of `old` a replacement keeps."""
     stale = {p for named, placed in _PLACED.get(kind, ()) if any(f in patch for f in named) for p in placed}
     placed = [p for _, ps in _PLACED.get(kind, ()) for p in ps] + (["place_resolution"] if kind != FLIGHT and not stale else [])
-    keep = dict.fromkeys([f for f in FIELDS[kind] if f not in CLOCK] + list(_CARRIED[kind]) + placed)
+    keep = dict.fromkeys([f for f in FIELDS[kind] if f not in CLOCK + (ARRIVE_DATE,)] + list(_CARRIED[kind]) + placed)
     out = {f: old.get("date_iso") if f == "date" and kind == FLIGHT else old.get(f) for f in keep if f not in stale}
     if out.get("date"):
         out["date"] = str(out["date"])[:10]
@@ -515,7 +521,7 @@ def _create(intent, caller, key):
     if missing:
         raise _bad(missing, f"A {KIND_LABELS[kind]} needs its {_LABELS.get(missing, missing.replace('_', ' '))}.")
     _in_order(all_)
-    words = {f: all_.pop(f) for f in CLOCK + ("means",) if f in all_}
+    words = {f: all_.pop(f) for f in CLOCK + (ARRIVE_DATE, "means") if f in all_}
     new = _new_record(kind, all_, words, caller)
     held = _get(_rid(new))
     done = _replay(held, intent, caller, key)
