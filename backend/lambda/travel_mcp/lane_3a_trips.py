@@ -162,6 +162,9 @@ async def _sources(today):
     answer is cut to the records' window once they are read. One log line says how long each took and how many it held."""
     ms = {}
     began = time.perf_counter()
+    # finance is the longest wait, so it is asked first. Its client has a session of its own (home_service).
+    finance = asyncio.ensure_future(_timed(ms, "finance", asyncio.to_thread(_read_home, *_ALL_DATES)))
+    await asyncio.sleep(0)  # lets the task start, which hands its call to a thread at once
     # boto3 does not make resources safely from two threads at once, so the tables are made here
     _made(lambda: _lf()._get_table())
     _made(lambda: lane_2a_records._table())
@@ -169,7 +172,7 @@ async def _sources(today):
     table = _made(lane_2e_corrections._table)
     records, read, places, every = await asyncio.gather(
         _timed(ms, "records", asyncio.to_thread(_records)),
-        _timed(ms, "finance", asyncio.to_thread(_read_home, *_ALL_DATES)),
+        finance,
         _timed(ms, "places", asyncio.to_thread(asyncio.run, _home_places())),
         _timed(ms, "corrections", asyncio.to_thread(lane_2e_corrections.load_corrections, table, True)),  # retired included
         return_exceptions=True,
@@ -219,14 +222,19 @@ async def _compute(today=None, near_home_km=None):
     return result, today
 
 
-async def page(near_home_km=None):
+async def page(near_home_km=None, ms=None):
     """FLY-TSK-107: (every travel record as stored, the engine's result with retired corrections listed on their trips,
     every stored correction, the day it was told for), one read."""
     today = _today()
+    ms = {} if ms is None else ms
+    began = time.perf_counter()
     sources = await _sources(today)
+    ms["read"] = round((time.perf_counter() - began) * 1000)
+    began = time.perf_counter()
     every = sources[3]
     result = _engine(sources, today, near_home_km)
     _attach_retired(result["trips"], [c for c in every if c["status"] != "active"])
+    ms["engine"] = round((time.perf_counter() - began) * 1000)
     return sources[0], result, every, today
 
 

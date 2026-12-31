@@ -55,6 +55,19 @@ def test_the_four_reads_overlap_and_the_log_has_no_values(monkeypatch, capsys):
     assert "SECRET" not in line and "2030" not in line
 
 
+def test_finance_is_asked_before_the_tables_are_made(monkeypatch):
+    asked = threading.Event()
+
+    async def places():
+        return []
+
+    _stub(monkeypatch, lambda lo, hi: asked.set(), places, lambda table, retired: [])
+    seen = []
+    monkeypatch.setattr(lane, "_made", lambda make: seen.append(asked.wait(5)))
+    asyncio.run(lane._sources(date(2030, 1, 10)))
+    assert seen and all(seen)
+
+
 def test_the_finance_failure_is_the_one_told(monkeypatch):
     def read_home(lo, hi):
         raise lane.home_service.HomeError("HOME_UNAVAILABLE", "finance is unreachable", cause="unreachable")

@@ -622,3 +622,13 @@ def test_a_stay_and_a_car_take_times_no_tool_shows_and_a_record_without_one_is_s
     assert "check_in_time" not in json.dumps(run("search_travel_records", limit=200))
     status, rc = amend(rows()[stay["key"]], check_in_time="3pm")
     assert status == 422 and rc["problems"][0]["field"] == "check_in_time"
+
+
+def test_the_trips_page_logs_where_its_time_went_and_nothing_else(capsys):
+    for query in ({}, {"date_from": "1900-01-01", "date_to": "2199-12-31"}):
+        capsys.readouterr()
+        assert get("/records/trips-page", **query)[0] == 200
+        line = next(json.loads(s) for s in capsys.readouterr().err.splitlines() if "trips_page_ms" in s)
+        assert set(line) == {"trips_page_ms"}
+        assert {"read", "engine", "trip_rows", "record_rows", "encode", "all"} <= set(line["trips_page_ms"])
+        assert all(type(v) is int for v in line["trips_page_ms"].values())

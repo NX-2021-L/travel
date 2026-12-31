@@ -128,7 +128,8 @@ def _boto_invoker(function: str, payload: bytes, timeout: float) -> tuple:
     if _lambda_client is None:
         import boto3  # lazy: tests inject an invoker and need no AWS
         from botocore.config import Config
-        _lambda_client = boto3.client("lambda", config=Config(
+        # a session of its own: this is made on a thread while the tables are made from the default one (INT-PLN-044)
+        _lambda_client = boto3.session.Session().client("lambda", config=Config(
             connect_timeout=3, read_timeout=timeout, retries={"max_attempts": 1}))
     resp = _lambda_client.invoke(FunctionName=function, InvocationType="RequestResponse", Payload=payload)
     return resp.get("FunctionError") or None, resp["Payload"].read()
