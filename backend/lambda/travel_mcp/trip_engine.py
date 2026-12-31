@@ -113,9 +113,10 @@ def _shown(rec, kind):
     """What a trip read says about a record besides its dates and places: the record's own words, None when it has none."""
     if kind == "flight":
         return {"depart_time": clock_time(rec.get("depart_time")), "arrive_time": clock_time(rec.get("arrive_time")),
+                "arrive_date": str(rec.get("arrive_date") or "")[:10] or None,
                 "airline": rec.get("airline") or None, "flight_number": rec.get("flight_number") or None, "via": None, "means": None}
     if kind == "drive":
-        return {"depart_time": None, "arrive_time": None, "airline": None, "flight_number": None,
+        return {"depart_time": None, "arrive_time": None, "arrive_date": None, "airline": None, "flight_number": None,
                 "via": list(rec.get("via") or []) or None, "means": drive_means(rec)}
     fields = {"lodging": ("name", "city"), "car_rental": ("company", "pickup_place", "dropoff_place")}.get(kind, ())
     return {f: rec.get(f) or None for f in fields}

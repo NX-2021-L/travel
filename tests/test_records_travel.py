@@ -192,12 +192,12 @@ def test_every_editable_field_of_a_stay_car_and_drive_is_stored_and_undone(new, 
 
 def test_every_editable_field_of_a_flight_is_stored_cleared_and_undone():
     patch = {f: "Sample" for f in rt.EDITABLE["flight"]}
-    patch.update(depart_time="07:40", arrive_time="09:55", base_fare=10.5, extra_fees=0, total_paid=10.5)
+    patch.update(depart_time="07:40", arrive_time="09:55", arrive_date="2024-09-30", base_fare=10.5, extra_fees=0, total_paid=10.5)
     row = rows()["F-OUT1"]
     rc = amend(row, **patch)[1]
     assert {f: rc["rows"][0]["values"][f] for f in patch} == patch
     cleared = amend(rc["rows"][0], **{f: None for f in patch})[1]
-    assert all(cleared["rows"][0]["values"][f] is None for f in patch)
+    assert all(cleared["rows"][0]["values"].get(f) is None for f in patch)  # an arrival date not held is left out
     assert undo(cleared)[1]["rows"][0]["values"] == rc["rows"][0]["values"]
 
 
@@ -632,3 +632,16 @@ def test_the_trips_page_logs_where_its_time_went_and_nothing_else(capsys):
         assert set(line) == {"trips_page_ms"}
         assert {"read", "engine", "trip_rows", "record_rows", "encode", "all"} <= set(line["trips_page_ms"])
         assert all(type(v) is int for v in line["trips_page_ms"].values())
+
+
+def test_a_flight_keeps_an_arrival_date_only_where_it_is_given(world):
+    """Optional: none means the same day, a day early is the date line, two days early is refused, and empty removes it."""
+    before = rows()["F-OUT1"]
+    assert "arrive_date" not in before["values"]
+    status, rc = amend(before, arrive_date="2024-09-29")
+    assert status == 422 and "arrive_date" in json.dumps(rc)
+    status, rc = amend(rows()["F-OUT1"], arrive_date="2024-09-30")
+    assert status == 200 and rc["rows"][0]["values"]["arrive_date"] == "2024-09-30"
+    assert door_trip("F-OUT1")["legs"][0]["arrive_date"] == "2024-09-30"
+    status, rc = amend(rows()["F-OUT1"], arrive_date="")
+    assert status == 200 and "arrive_date" not in rc["rows"][0]["values"]
