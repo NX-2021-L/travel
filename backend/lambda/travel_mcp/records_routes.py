@@ -33,6 +33,7 @@ import inspect
 import json
 import re
 import sys
+import time
 import urllib.parse
 from datetime import date
 
@@ -511,33 +512,52 @@ def _response(set_id, query, rows, findings, vintage):
             "next_cursor": _cursor(set_id, end) if end < len(rows) else None}
 
 
-def _page_response(query):
+def _timed_part(ms, name, make, *args):
+    began = time.perf_counter()
+    out = make(*args)
+    ms[name] = round((time.perf_counter() - began) * 1000)
+    return out
+
+
+def _page(query):
+    """INT-PLN-044: the trips page's answer and one log line of where its time went: milliseconds, nothing else."""
+    began, ms = time.perf_counter(), {}
+    body = _page_response(query, ms)
+    out = _timed_part(ms, "encode", _resp, 200, body)
+    ms["all"] = round((time.perf_counter() - began) * 1000)
+    print(json.dumps({"trips_page_ms": ms}), file=sys.stderr)
+    return out
+
+
+def _page_response(query, ms=None):
     """FLY-TSK-107: the three sets the trips page reads, each as its own rows route answers with no query, over one
     read of the sources."""
     if any(k in query for k in ("date_from", "date_to", "trip")):
-        return _window_response(query)
+        return _window_response(query, ms)
+    ms = {} if ms is None else ms
     near = _params({})[1]
-    records, result, every, used = asyncio.run(_lane().page(near))
-    return {TRIPS: _response(TRIPS, {}, *_trips_from(result, used, near)),
-            RECORDS: _response(RECORDS, {}, *records_travel.rows_from(records, result)),
-            CORRECTIONS: _response(CORRECTIONS, {}, *_corrections_from(every))}
+    records, result, every, used = asyncio.run(_lane().page(near, ms))
+    return {TRIPS: _response(TRIPS, {}, *_timed_part(ms, "trip_rows", _trips_from, result, used, near)),
+            RECORDS: _response(RECORDS, {}, *_timed_part(ms, "record_rows", records_travel.rows_from, records, result)),
+            CORRECTIONS: _response(CORRECTIONS, {}, *_timed_part(ms, "correction_rows", _corrections_from, every))}
 
 
-def _window_response(query):
+def _window_response(query, ms=None):
     """INT-PLN-044: trips home. The trips that overlap [date_from, date_to], the records of one of them only, and how
     many records are in no trip. The trip is the one `trip` names, else the first in the window that is not past (the
     one under way, else the soonest ahead)."""
     lo, hi = _day(query, "date_from"), _day(query, "date_to")
     if not lo or not hi:
         raise _Bad("date_from and date_to are both needed", "date_from" if not lo else "date_to")
+    ms = {} if ms is None else ms
     near = _params({})[1]
-    records, result, _, used = asyncio.run(_lane().page(near))
+    records, result, _, used = asyncio.run(_lane().page(near, ms))
     window = trip_engine.order_trips_for_listing(trip_engine.trips_in_range(result["trips"], lo, hi))
     selected = next((t for t in result["trips"] if t["key"] == query.get("trip")), None) \
         or next((t for t in window if t["state"] != "past"), None)
-    every_row = records_travel.rows_from(records, result)[0]
+    every_row = _timed_part(ms, "record_rows", records_travel.rows_from, records, result)[0]
     rows = records_travel.of_trip(every_row, set(selected["record_ids"]) if selected else set())
-    trips, findings, vintage = _trips_from({**result, "trips": window}, used, near)
+    trips, findings, vintage = _timed_part(ms, "trip_rows", _trips_from, {**result, "trips": window}, used, near)
     return {TRIPS: _response(TRIPS, {}, trips, findings, vintage),
             RECORDS: _response(RECORDS, {}, rows, [], records_travel._vintage(rows)),
             "selected": selected["key"] if selected else None,
@@ -587,7 +607,7 @@ def handle(event, environ=None):
         return problem(405, "Method not allowed", extra={"allow": "GET, POST" if parts[-1:] == ["intents"] else "GET"})
     try:
         if parts == [PAGE]:
-            return _resp(200, _page_response(_query(event)))
+            return _page(_query(event))
         if len(parts) == 3 and parts[0] == "recordsets" and parts[1] in sets and parts[2] == "writes":  # trips: an empty log
             return _resp(200, records_writes.writes(sys.modules[__name__], parts[1], claims))
         if parts == ["recordsets"]:
