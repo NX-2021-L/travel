@@ -435,15 +435,19 @@ def test_a_tools_trip_says_what_it_said_before_and_the_doors_row_says_more():
 
 
 def test_no_tool_answers_with_a_value_only_the_door_writes():
+    """Except that the flight tools answer with a flight's two times and its arrival date."""
+    when = {"depart_time", "arrive_time", "arrive_date"}
     row = made(**DRIVE)
     amend(row, means="my car")
     amend(rows()["F-OUT1"], depart_time="07:40", arrive_time="09:55")
-    for out in (run("get_flight", flight_id="F-OUT1"), run("search_flights"), run("update_flight", flight_id="F-OUT1", flight_number="x"),
-                run("cancel_flight", flight_id="F-OUT1", dry_run=True), run("get_travel_record", record_id=row["key"]),
-                run("search_travel_records"), run("update_drive", drive_id=row["key"], via=["x"])):
+    flight = (run("get_flight", flight_id="F-OUT1"), run("search_flights"), run("update_flight", flight_id="F-OUT1", flight_number="x"),
+              run("cancel_flight", flight_id="F-OUT1", dry_run=True))
+    other = (run("get_travel_record", record_id=row["key"]), run("search_travel_records"), run("update_drive", drive_id=row["key"], via=["x"]))
+    for out, allowed in [(o, when) for o in flight] + [(o, set()) for o in other]:
         text = json.dumps(out)
         assert out.get("success") is not False, text
-        assert not any(w in text for w in (*rt.DOOR_ONLY, "my car", "07:40", "09:55"))
+        assert not any(w in text for w in (rt.DOOR_ONLY - allowed) | {"my car"})
+        assert allowed or not any(w in text for w in ("07:40", "09:55"))
 
 
 def test_only_the_human_door_reaches_the_set():
@@ -651,17 +655,34 @@ def _held(flight_id):
     return rows()[flight_id]["values"]
 
 
-def test_flight_tools_save_times_and_arrival_date_and_answer_without_them():
+def test_flight_tools_save_times_and_arrival_date_and_answer_with_them():
     made_one = run("create_flight", date="2025-03-01", origin="aaa", dest="bbb", depart_time="23:10", arrive_time="06:20",
                    arrive_date="2025-03-02")
-    assert not {"depart_time", "arrive_time", "arrive_date"} & set(made_one)
-    v = _held(made_one["flight_id"])
-    assert (v["depart_time"], v["arrive_time"], v["arrive_date"]) == ("23:10", "06:20", "2025-03-02")
+    when = ("depart_time", "arrive_time", "arrive_date")
+    assert tuple(made_one[f] for f in when) == ("23:10", "06:20", "2025-03-02")
     out = run("update_flight", flight_id=made_one["flight_id"], arrive_time="06:45")
-    assert not {"depart_time", "arrive_time", "arrive_date"} & set(out)
+    assert tuple(out[f] for f in when) == ("23:10", "06:45", "2025-03-02")
     run("update_flight", flight_id=made_one["flight_id"], flight_number="SA1", depart_time=None)
-    v = _held(made_one["flight_id"])
-    assert (v["depart_time"], v["arrive_time"], v["arrive_date"]) == ("23:10", "06:45", "2025-03-02")
+    for held in (run("get_flight", flight_id=made_one["flight_id"]), _held(made_one["flight_id"])):
+        assert tuple(held[f] for f in when) == ("23:10", "06:45", "2025-03-02")
+    dry = run("create_flight", date="2025-04-01", origin="AAA", dest="BBB", depart_time="07:40", dry_run=True)
+    assert dry["resolved_call"]["underlying"][0]["body"]["depart_time"] == "07:40"
+
+
+def test_the_three_are_the_only_fields_that_join_a_flight_answer():
+    amend(rows()["F-OUT1"], depart_time="07:40", arrive_time="09:55", arrive_date="2024-10-01")
+    stored = lf._get_table().get_item(Key={"flight_id": "F-OUT1"})["Item"]
+    assert rt.HISTORY in stored  # the door kept its writes on the record, and no answer may carry them
+    want = set(stored) - (rt.DOOR_ONLY - {"depart_time", "arrive_time", "arrive_date"})
+    assert set(run("get_flight", flight_id="F-OUT1")) == want
+    found = {x["flight_id"]: x for x in run("search_flights", limit=100)["flights"]}
+    plain = next(x for k, x in found.items() if k != "F-OUT1")  # a flight that holds none: its summary is as before
+    assert set(found["F-OUT1"]) == set(plain) | {"depart_time", "arrive_time", "arrive_date"}
+    row = made(**DRIVE)
+    amend(rows()[row["key"]], means="my car")
+    for out in (run("get_travel_record", record_id=row["key"]), run("search_travel_records"), run("list_trips")):
+        text = json.dumps(out)
+        assert not [w for w in ("depart_time", "arrive_time", "arrive_date", "means_text", rt.HISTORY) if w in text]
 
 
 @pytest.mark.parametrize("field,bad", [("depart_time", "7:40"), ("arrive_time", ""), ("arrive_date", "2025-02-27"),
