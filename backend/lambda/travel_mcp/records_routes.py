@@ -3,7 +3,10 @@
   GET  /records/recordsets
   GET  /records/recordsets/{id}/descriptor
   GET  /records/recordsets/{id}/rows       [?today=YYYY-MM-DD&near_home_km=N for trips] [?limit=N&cursor=...]
+                                            INT-PLN-044: trips [?key=<trip> | ?ended_before=YYYY-MM-DD]; travel_records
+                                            [?trip=<trip> | ?trip=none]
   GET  /records/trips-page                  FLY-TSK-107: {trips, travel_records, trip_corrections}, each as its rows route
+                                            INT-PLN-044: [?date_from=&date_to=&trip=] the ranged read (_window_response)
   GET  /records/recordsets/{id}/writes     the corrections' create and retire events (records_writes)
   POST /records/recordsets/trip_corrections/intents   create | retire | undo, through the two tool handlers only
 
@@ -438,9 +441,24 @@ def _params(query):
     return today, near
 
 
+def _day(query, name):
+    """An optional ISO date parameter, as its text."""
+    if not query.get(name):
+        return None
+    try:
+        return date.fromisoformat(query[name]).isoformat()
+    except ValueError:
+        raise _Bad(f"{name} must be an ISO date (YYYY-MM-DD)", name)
+
+
 def _trips_rows(query):
     today, near = _params(query)
+    before = _day(query, "ended_before")
     result, used = asyncio.run(_lane()._compute(today, near))
+    if query.get("key"):
+        result = {**result, "trips": [t for t in result["trips"] if t["key"] == query["key"]]}
+    if before:  # INT-PLN-044, "earlier": past trips only, newest first, which is the order past trips are listed in
+        result = {**result, "trips": [t for t in result["trips"] if t["state"] == "past" and t["last_date"] < before]}
     return _trips_from(result, used, near)
 
 
@@ -490,14 +508,37 @@ def _response(set_id, query, rows, findings, vintage):
             "next_cursor": _cursor(set_id, end) if end < len(rows) else None}
 
 
-def _page_response():
+def _page_response(query):
     """FLY-TSK-107: the three sets the trips page reads, each as its own rows route answers with no query, over one
     read of the sources."""
+    if any(k in query for k in ("date_from", "date_to", "trip")):
+        return _window_response(query)
     near = _params({})[1]
     records, result, every, used = asyncio.run(_lane().page(near))
     return {TRIPS: _response(TRIPS, {}, *_trips_from(result, used, near)),
             RECORDS: _response(RECORDS, {}, *records_travel.rows_from(records, result)),
             CORRECTIONS: _response(CORRECTIONS, {}, *_corrections_from(every))}
+
+
+def _window_response(query):
+    """INT-PLN-044: trips home. The trips that overlap [date_from, date_to], the records of one of them only, and how
+    many records are in no trip. The trip is the one `trip` names, else the first in the window that is not past (the
+    one under way, else the soonest ahead)."""
+    lo, hi = _day(query, "date_from"), _day(query, "date_to")
+    if not lo or not hi:
+        raise _Bad("date_from and date_to are both needed", "date_from" if not lo else "date_to")
+    near = _params({})[1]
+    records, result, _, used = asyncio.run(_lane().page(near))
+    window = trip_engine.order_trips_for_listing(trip_engine.trips_in_range(result["trips"], lo, hi))
+    selected = next((t for t in result["trips"] if t["key"] == query.get("trip")), None) \
+        or next((t for t in window if t["state"] != "past"), None)
+    every_row = records_travel.rows_from(records, result)[0]
+    rows = records_travel.of_trip(every_row, set(selected["record_ids"]) if selected else set())
+    trips, findings, vintage = _trips_from({**result, "trips": window}, used, near)
+    return {TRIPS: _response(TRIPS, {}, trips, findings, vintage),
+            RECORDS: _response(RECORDS, {}, rows, [], records_travel._vintage(rows)),
+            "selected": selected["key"] if selected else None,
+            "no_trip_count": len(result["excluded"])}
 
 
 # --------------------------------------------------------------------------- entry
@@ -543,7 +584,7 @@ def handle(event, environ=None):
         return problem(405, "Method not allowed", extra={"allow": "GET, POST" if parts[-1:] == ["intents"] else "GET"})
     try:
         if parts == [PAGE]:
-            return _resp(200, _page_response())
+            return _resp(200, _page_response(_query(event)))
         if len(parts) == 3 and parts[0] == "recordsets" and parts[1] in sets and parts[2] == "writes":  # trips: an empty log
             return _resp(200, records_writes.writes(sys.modules[__name__], parts[1], claims))
         if parts == ["recordsets"]:

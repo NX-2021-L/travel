@@ -178,8 +178,9 @@ def test_the_tools_still_accept_what_they_read_after_a_door_edit():
     assert run("update_drive", drive_id=row["key"], via=["inland"])["via"] == ["inland"]
 
 
-@pytest.mark.parametrize("new,patch", [(STAY, {"last_night": "2024-10-04", "address": "1 Sample Street", "confirmation_code": "SAMPLE1", "place_label": "Inn"}),
-                                       (CAR, {"dropoff_place": "Sample City D", "dropoff_date": "2024-10-06"}),
+@pytest.mark.parametrize("new,patch", [(STAY, {"last_night": "2024-10-04", "address": "1 Sample Street", "confirmation_code": "SAMPLE1", "place_label": "Inn",
+                                               "check_in_time": "15:00", "check_out_time": "11:00"}),
+                                       (CAR, {"dropoff_place": "Sample City D", "dropoff_date": "2024-10-06", "pickup_time": "10:00", "dropoff_time": "18:30"}),
                                        (DRIVE, {"via": ["one", "two"], "means": "a friend's van"})])
 def test_every_editable_field_of_a_stay_car_and_drive_is_stored_and_undone(new, patch):
     assert set(patch) == set(rt.EDITABLE[new["kind"]])
@@ -558,3 +559,64 @@ def test_a_stay_needs_a_state_only_where_the_country_uses_one():
     assert not rows()[rid]["values"].get("state")
     status, rc = intent("create", patch={"replaces": rid, "country": "US"})
     assert status == 422 and rc["problems"][0]["field"] == "state"
+
+
+# ------------------------------------------------------------------ INT-PLN-044: trips home reads a window, not everything
+def get(path, **query):
+    r = rr.handle({"requestContext": {"http": {"method": "GET", "path": path}}, "queryStringParameters": query,
+                   "headers": {"Authorization": f"Bearer {fx.token(sub=SUB)}"}})
+    return r["statusCode"], json.loads(r["body"])
+
+
+def test_the_ranged_page_holds_the_window_and_one_trips_records():
+    _, every = get("/records/recordsets/trips/rows")
+    all_trips = every["rows"]
+    assert all_trips
+    status, page = get("/records/trips-page", date_from="1900-01-01", date_to="2199-12-31", trip=all_trips[0]["key"])
+    assert status == 200, page
+    assert set(page) == {"trips", "travel_records", "selected", "no_trip_count"}
+    assert [r["key"] for r in page["trips"]["rows"]] == [r["key"] for r in all_trips]
+    assert page["selected"] == all_trips[0]["key"]
+    mine = page["travel_records"]["rows"]
+    assert {r["key"] for r in mine} == set(all_trips[0]["values"]["record_ids"])
+    assert [r["values"]["day"] for r in mine] == sorted(r["values"]["day"] for r in mine)
+    loose = get("/records/recordsets/travel_records/rows", trip="none")[1]["rows"]
+    assert page["no_trip_count"] == len(loose) and all(r["values"]["trip_key"] is None for r in loose)
+    assert get("/records/recordsets/travel_records/rows", trip=all_trips[0]["key"])[1]["rows"] == mine
+    assert get("/records/recordsets/trips/rows", key=all_trips[0]["key"])[1]["rows"] == all_trips[:1]
+
+
+def test_a_window_that_holds_no_trip_selects_none_and_bad_dates_are_refused():
+    status, page = get("/records/trips-page", date_from="1901-01-01", date_to="1901-12-31")
+    assert status == 200 and page["trips"]["rows"] == [] and page["travel_records"]["rows"] == [] and page["selected"] is None
+    for query in ({"date_from": "1901-01-01"}, {"date_from": "soon", "date_to": "1901-12-31"}, {"trip": "x"}):
+        assert get("/records/trips-page", **query)[0] == 400, query
+    assert get("/records/recordsets/trips/rows", ended_before="soon")[0] == 400
+
+
+def test_earlier_is_past_trips_only_newest_first_and_pages():
+    every = get("/records/recordsets/trips/rows")[1]["rows"]
+    past = [r for r in every if r["values"]["state"] == "past"]
+    got, cursor = [], None
+    while True:
+        query = {"ended_before": "2199-01-01", "limit": "1", **({"cursor": cursor} if cursor else {})}
+        status, body = get("/records/recordsets/trips/rows", **query)
+        assert status == 200, body
+        got += body["rows"]
+        cursor = body["next_cursor"]
+        if not cursor:
+            break
+    assert got == past
+    assert get("/records/recordsets/trips/rows", ended_before="1901-01-01")[1]["rows"] == []
+
+
+def test_a_stay_and_a_car_take_times_no_tool_shows_and_a_record_without_one_is_served_as_before():
+    stay = made(**STAY)
+    assert not {"check_in_time", "check_out_time", "pickup_time"} & set(stay["values"])
+    status, rc = amend(stay, check_in_time="15:00", check_out_time="11:00")
+    assert status == 200, rc
+    values = rows()[stay["key"]]["values"]
+    assert (values["check_in_time"], values["check_out_time"]) == ("15:00", "11:00")
+    assert "check_in_time" not in json.dumps(run("search_travel_records", limit=200))
+    status, rc = amend(rows()[stay["key"]], check_in_time="3pm")
+    assert status == 422 and rc["problems"][0]["field"] == "check_in_time"
