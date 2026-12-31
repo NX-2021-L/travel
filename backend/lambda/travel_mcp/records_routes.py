@@ -7,6 +7,9 @@
                                             [?trip=<trip> | ?trip=none]
   GET  /records/trips-page                  FLY-TSK-107: {trips, travel_records, trip_corrections}, each as its rows route
                                             INT-PLN-044: [?date_from=&date_to=&trip=] the ranged read (_window_response)
+  GET  /records/recordsets/trip_corrections/rows?preview=<kind>&record_ids=<id,...>[&trip_key=&date=]
+                                            what that create would change, by the tool's own dry run: no rows, no write,
+                                            {preview: {diff, warnings}} (INT-PLN-044)
   GET  /records/recordsets/{id}/writes     the corrections' create and retire events (records_writes)
   POST /records/recordsets/trip_corrections/intents   create | retire | undo, through the two tool handlers only
 
@@ -614,6 +617,12 @@ def handle(event, environ=None):
             return _resp(200, [{"id": d["id"], "title": d["title"]} for d in sets.values() if d["id"] not in UNLISTED])
         if len(parts) == 3 and parts[0] == "recordsets" and parts[1] in sets and parts[2] == "descriptor":
             return _resp(200, sets[parts[1]])
+        if parts == ["recordsets", CORRECTIONS, "rows"] and _query(event).get("preview"):
+            try:
+                would = records_writes.preview(_query(event), str(claims.get("sub") or ""))
+            except records_writes.Refusal as exc:
+                return problem(exc.status, exc.title, exc.detail, exc.field)
+            return _resp(200, {"rows": [], "vintage": "", "stale": None, "findings": [], "next_cursor": None, "preview": would})
         if len(parts) == 3 and parts[0] == "recordsets" and parts[1] in sets and parts[2] == "rows":
             return _resp(200, _rows_response(parts[1], _query(event)))
     except _Bad as exc:
