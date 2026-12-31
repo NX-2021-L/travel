@@ -7,8 +7,9 @@ Rows are the flights table and the lodging, car rental and drive records, with t
 A create may name `replaces`: the new record is made and the old one cancelled in one transaction, and one undo puts both
 back. With `if_version` it is a conflict, and stores nothing, when the old record changed since it was read. Nothing is deleted: retire cancels, and an undo puts back what a write changed.
 
-A person only: the door admits no other principal, and no tool, schema or permission rule names this set or the fields it
-adds (a flight's depart_time and arrive_time, a drive's means in words). The tools keep their own rules. The set is served
+A person only: the door admits no other principal, and no tool, schema or permission rule names this set. Of the fields it
+adds, the two flight tools may write a flight's depart_time, arrive_time and arrive_date, under the same checks, and no tool
+answers with them; none names a drive's means in words or a stay's or car's times. The tools keep their own rules. The set is served
 but not listed by GET /recordsets, so a host that draws one tab per listed set draws no new one.
 
 Every write is kept on the record it changed (HISTORY, the newest HISTORY_MAX of them): what was there before is what an
@@ -35,7 +36,7 @@ from records_writes import Refusal
 SET = "travel_records"
 HISTORY = "door_history"  # the attribute of a record that holds its door writes, oldest first
 HISTORY_MAX = 25
-# Attributes only this door writes. No tool answers with one (lambda_function._success): what an agent is told is io's call.
+# Attributes this door writes (the flight tools may write a flight's times and arrival date too). No tool answers with one (lambda_function._success): what an agent is told is io's call.
 # INT-PLN-044: the clock times of a stay and a car, optional; a record that holds none is served without the field
 STAY_CLOCK, CAR_CLOCK = ("check_in_time", "check_out_time"), ("pickup_time", "dropoff_time")
 # a flight's arrival date, only where it may differ from the day it leaves; none held means the same day

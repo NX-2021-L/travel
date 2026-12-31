@@ -267,6 +267,11 @@ MUTABLE_FIELDS = {
     "flight_number", "website",
 }
 
+# FLY: the two local clock times and the arrival date, checked by the rules of the page's form (records_travel). Tool
+# answers still leave them out, as they do for every field only the records door otherwise writes.
+FLIGHT_WHEN = ("depart_time", "arrive_time", "arrive_date")
+MUTABLE_FIELDS |= set(FLIGHT_WHEN)
+
 IMMUTABLE_FIELDS = {
     "flight_id", "date_iso", "date_yyyy_mm", "origin", "dest",
     "sequence", "source_year", "source_sheet", "status",
@@ -527,6 +532,19 @@ async def _get_flight(args: dict) -> list:
     return _success(item)
 
 
+def _flight_when(args: dict, held: dict) -> tuple:
+    """(the times and arrival date the call gives, None), or (None, the refusal). One left out, or null, is not written."""
+    rt = _records_routes.records_travel
+    given = {f: args[f] for f in FLIGHT_WHEN if args.get(f) is not None}
+    try:
+        given = {f: rt._checked(rt.FLIGHT, f, v) for f, v in given.items()}
+        if rt.ARRIVE_DATE in given:
+            rt._in_order({**held, **given})
+    except rt.Refusal as exc:
+        return None, _error("invalid_value", exc.detail)
+    return given, None
+
+
 async def _update_flight(args: dict) -> list:
     """Update mutable fields on a flight record."""
     args, dry_run, idem_key = _split_control(args)
@@ -560,6 +578,13 @@ async def _update_flight(args: dict) -> list:
     existing = table.get_item(Key={"flight_id": flight_id}, ConsistentRead=True)
     if not existing.get("Item"):
         return _error("not_found", f"Flight {flight_id} not found", status=404)
+
+    when, refused = _flight_when(updates, existing["Item"])
+    if refused:
+        return refused
+    updates = {**{k: v for k, v in updates.items() if k not in FLIGHT_WHEN}, **when}
+    if not updates:
+        return _error("no_updates", "No fields provided to update")
 
     if dry_run:
         before = existing["Item"]
@@ -711,6 +736,10 @@ def _flight_item(args: dict) -> tuple:
                 item[field] = bool(val)
             else:
                 item[field] = str(val)
+    when, refused = _flight_when(args, item)
+    if refused:
+        return None, refused
+    item.update(when)
     return item, None
 
 
@@ -857,6 +886,9 @@ def _base_tools() -> list[Tool]:
                     "flight_number": {"type": "string", "description": "Flight number (e.g. AS123)"},
                     "website": {"type": "string", "description": "Booking website"},
                     "sequence": {"type": "number", "description": "Trip leg sequence number"},
+                    "depart_time": {"type": "string", "description": "Departure, local clock time at the origin airport, HH:MM 24 hours"},
+                    "arrive_time": {"type": "string", "description": "Arrival, local clock time at the destination airport, HH:MM 24 hours"},
+                    "arrive_date": {"type": "string", "description": "Arrival date, YYYY-MM-DD; give it when it differs from the flight's date"},
                 },
                 "required": ["date", "origin", "dest"],
             },
@@ -878,6 +910,9 @@ def _base_tools() -> list[Tool]:
                     "funding_source": {"type": "string"},
                     "flight_number": {"type": "string"},
                     "website": {"type": "string"},
+                    "depart_time": {"type": "string", "description": "Departure, local clock time at the origin airport, HH:MM 24 hours"},
+                    "arrive_time": {"type": "string", "description": "Arrival, local clock time at the destination airport, HH:MM 24 hours"},
+                    "arrive_date": {"type": "string", "description": "Arrival date, YYYY-MM-DD; give it when it differs from the flight's date"},
                 },
                 "required": ["flight_id"],
             },
