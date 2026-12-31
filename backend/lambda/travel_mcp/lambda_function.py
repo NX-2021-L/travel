@@ -267,8 +267,8 @@ MUTABLE_FIELDS = {
     "flight_number", "website",
 }
 
-# FLY: the two local clock times and the arrival date, checked by the rules of the page's form (records_travel). Tool
-# answers still leave them out, as they do for every field only the records door otherwise writes.
+# FLY: the two local clock times and the arrival date, checked by the rules of the page's form (records_travel). The
+# flight tools answer with them; every other tool leaves them out, as it does the rest of what only the door writes.
 FLIGHT_WHEN = ("depart_time", "arrive_time", "arrive_date")
 MUTABLE_FIELDS |= set(FLIGHT_WHEN)
 
@@ -283,19 +283,25 @@ IMMUTABLE_FIELDS = {
 # Tool result helpers
 # ---------------------------------------------------------------------------
 
-def _without_door_only(obj):
-    """A record as a tool answers it: never what only the records door writes on it (FLY-TSK-102)."""
+def _without_door_only(obj, keep=()):
+    """A record as a tool answers it: never what only the records door writes on it (FLY-TSK-102), except `keep`."""
     if isinstance(obj, dict):
-        return {k: _without_door_only(v) for k, v in obj.items() if k not in _records_routes.records_travel.DOOR_ONLY}
+        return {k: _without_door_only(v, keep) for k, v in obj.items()
+                if k in keep or k not in _records_routes.records_travel.DOOR_ONLY}
     if isinstance(obj, list):
-        return [_without_door_only(i) for i in obj]
+        return [_without_door_only(i, keep) for i in obj]
     return obj
 
 
-def _success(data: Any) -> list:
+def _success(data: Any, keep=()) -> list:
     return [TextContent(type="text", text=json.dumps(
-        {"success": True, "result": _without_door_only(_decimal_to_native(data))}, indent=2, default=str
+        {"success": True, "result": _without_door_only(_decimal_to_native(data), keep)}, indent=2, default=str
     ))]
+
+
+def _flight_success(data: Any) -> list:
+    """A flight tool's answer: a flight's two clock times and its arrival date are part of it, where it holds them."""
+    return _success(data, FLIGHT_WHEN)
 
 
 def _error(code: str, message: str, status: int = 400, retryable: bool = False) -> list:
@@ -342,7 +348,8 @@ def _resolved_call(action: str, args: dict, key: str, underlying: list, kinds: l
         call["diff"] = diff
     if warnings:
         call["warnings"] = warnings
-    return _success({"dry_run": True, "resolved_call": call})
+    keep = FLIGHT_WHEN if action.endswith("_flight") else ()
+    return _success({"dry_run": True, "resolved_call": call}, keep)
 
 # ---------------------------------------------------------------------------
 # Tool handlers
@@ -505,6 +512,7 @@ async def _search_flights(args: dict) -> list:
             "total_paid": item.get("total_paid"),
             "booked_class": item.get("booked_class"),
             "cost_type": item.get("cost_type"),
+            **{f: item[f] for f in FLIGHT_WHEN if item.get(f)},
         })
 
     result: Dict[str, Any] = {"flights": summaries, "count": len(summaries)}
@@ -514,7 +522,7 @@ async def _search_flights(args: dict) -> list:
             _decimal_to_native(last_key), default=str
         ).encode()).decode()
 
-    return _success(result)
+    return _flight_success(result)
 
 
 async def _get_flight(args: dict) -> list:
@@ -529,7 +537,7 @@ async def _get_flight(args: dict) -> list:
     if not item:
         return _error("not_found", f"Flight {flight_id} not found", status=404)
 
-    return _success(item)
+    return _flight_success(item)
 
 
 def _flight_when(args: dict, held: dict) -> tuple:
@@ -620,7 +628,7 @@ async def _update_flight(args: dict) -> list:
         ReturnValues="ALL_NEW",
     )
 
-    return _success(response["Attributes"])
+    return _flight_success(response["Attributes"])
 
 
 async def _cancel_flight(args: dict) -> list:
@@ -644,7 +652,7 @@ async def _cancel_flight(args: dict) -> list:
             return _resolved_call("cancel_flight", args, idem_key, [], [],
                                   sentence=f"Flight {flight_id} is already cancelled; no change",
                                   warnings=["already cancelled"])
-        return _success(item)
+        return _flight_success(item)
 
     if dry_run:
         return _resolved_call(
@@ -673,7 +681,7 @@ async def _cancel_flight(args: dict) -> list:
         ReturnValues="ALL_NEW",
     )
 
-    return _success(response["Attributes"])
+    return _flight_success(response["Attributes"])
 
 
 def _flight_item(args: dict) -> tuple:
@@ -779,7 +787,7 @@ async def _create_flight(args: dict) -> list:
             status=409,
         )
 
-    return _success(item)
+    return _flight_success(item)
 
 
 # ---------------------------------------------------------------------------
